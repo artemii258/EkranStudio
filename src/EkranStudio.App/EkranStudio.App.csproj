@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>ЭкранСтудио</Product>
+    <Company>ЭкранСтудио</Company>
+    <Description>Запись экрана, области и окон для Windows 10 и 11</Description>
+    <Copyright>© 2026 ЭкранСтудио</Copyright>
+    <AssemblyName>EkranStudio</AssemblyName>
+    <RootNamespace>EkranStudio.App</RootNamespace>
+    <ApplicationIcon>..\..\assets\icons\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EkranStudio.Core\EkranStudio.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\assets\icons\app.ico" Link="assets\icons\app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\icons\tray.ico" Link="assets\icons\tray.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\icons\tray-recording.ico" Link="assets\icons\tray-recording.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\ffmpeg\ffmpeg.exe" Link="ffmpeg\ffmpeg.exe" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

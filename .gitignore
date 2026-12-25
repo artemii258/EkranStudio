@@ -1,0 +1,16 @@
+# Build outputs
+bin/
+obj/
+publish/
+release/
+TestResults/
+
+# Large bundled ffmpeg binary (downloaded automatically in GitHub Actions)
+assets/ffmpeg/
+
+# IDE & user files
+.vs/
+*.user
+*.suo
+*.log
+*.tmp

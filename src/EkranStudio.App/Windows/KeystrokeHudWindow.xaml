@@ -1,0 +1,25 @@
+<Window x:Class="EkranStudio.App.Windows.KeystrokeHudWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight">
+    <Border x:Name="PillBorder"
+            CornerRadius="8"
+            Background="{DynamicResource OverlayBgBrush}"
+            BorderBrush="{DynamicResource OverlayBorderBrush}"
+            BorderThickness="1"
+            Padding="12,6"
+            Opacity="0">
+        <TextBlock x:Name="KeyText"
+                   FontSize="13.5"
+                   FontWeight="SemiBold"
+                   Foreground="{DynamicResource OverlayTextBrush}"
+                   FontFamily="Segoe UI Variable Text, Segoe UI" />
+    </Border>
+</Window>

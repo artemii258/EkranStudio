@@ -1,0 +1,70 @@
+<Window x:Class="EkranStudio.App.Windows.CountdownWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        Focusable="False"
+        Width="240"
+        Height="200">
+    <Grid>
+        <!-- Counting card (3 -> 2 -> 1) -->
+        <Border x:Name="CountCard"
+                Width="148" Height="148"
+                CornerRadius="18"
+                Background="{DynamicResource OverlayBgBrush}"
+                BorderBrush="{DynamicResource OverlayBorderBrush}"
+                BorderThickness="1"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <Grid Width="96" Height="96">
+                    <Ellipse Stroke="{DynamicResource BorderStrongBrush}" StrokeThickness="3.5" Fill="Transparent" />
+                    <Path x:Name="ProgressArc"
+                          Stroke="{DynamicResource RecBrush}"
+                          StrokeThickness="3.5"
+                          StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round"
+                          Fill="Transparent" />
+                    <TextBlock x:Name="DigitText"
+                               Text="3"
+                               FontSize="48"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource OverlayTextBrush}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Margin="0,-2,0,0" />
+                </Grid>
+                <TextBlock x:Name="SubtitleText"
+                           Text="Старт через..."
+                           FontSize="11"
+                           Foreground="{DynamicResource TextMutedBrush}"
+                           HorizontalAlignment="Center"
+                           Margin="0,6,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Brief "Запись идёт" confirmation pill -->
+        <Border x:Name="StartedPill"
+                Visibility="Collapsed"
+                CornerRadius="12"
+                Background="{DynamicResource OverlayBgBrush}"
+                BorderBrush="{DynamicResource OverlayBorderBrush}"
+                BorderThickness="1"
+                Padding="20,11"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="10" Height="10" Fill="{DynamicResource RecBrush}" Margin="0,0,10,0" />
+                <TextBlock Text="Запись идёт"
+                           FontSize="15"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource OverlayTextBrush}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

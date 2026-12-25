@@ -1,0 +1,109 @@
+<Window x:Class="EkranStudio.App.Windows.PostRecordToastWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        Width="316"
+        Height="170"
+        MouseEnter="OnMouseEnter"
+        MouseLeave="OnMouseLeave">
+    <Border CornerRadius="8"
+            Background="{DynamicResource OverlayBgBrush}"
+            BorderBrush="{DynamicResource OverlayBorderBrush}"
+            BorderThickness="1"
+            Padding="8">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="86" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Draggable & clickable thumbnail -->
+            <Border Grid.Row="0"
+                    CornerRadius="6"
+                    Background="#0D0E10"
+                    BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="1"
+                    ClipToBounds="True"
+                    Cursor="Hand"
+                    PreviewMouseLeftButtonDown="OnThumbMouseDown"
+                    PreviewMouseMove="OnThumbMouseMove"
+                    MouseLeftButtonUp="OnThumbClick">
+                <Grid>
+                    <Image x:Name="ThumbImage" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Margin="5" CornerRadius="4" Padding="5,2"
+                            Background="#B814161A">
+                        <TextBlock Text="Перетащите в чат" FontSize="9.5" Foreground="#E6E8EC" />
+                    </Border>
+                    <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                            Margin="5" CornerRadius="4" Padding="5,1"
+                            Background="#C814161A">
+                        <TextBlock x:Name="DurationText" Text="00:00" FontSize="10" FontWeight="SemiBold" Foreground="#FFFFFF" />
+                    </Border>
+                    <Button HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="5" Width="20" Height="20" Padding="0"
+                            Content="✕" FontSize="9.5"
+                            Cursor="Hand"
+                            Click="OnCloseClick"
+                            ToolTip="Закрыть">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" CornerRadius="4" Background="#B814161A">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      TextElement.Foreground="#FFFFFF" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="#E020242B" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Metadata row -->
+            <Grid Grid.Row="1" Margin="0,6,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Vertical">
+                    <TextBlock x:Name="FileNameText" FontSize="11.5" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource OverlayTextBrush}" />
+                    <TextBlock x:Name="MetaText" FontSize="10"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                </StackPanel>
+                <Border x:Name="CopiedBadge" Grid.Column="1" Visibility="Collapsed"
+                        VerticalAlignment="Center" Margin="6,0,0,0"
+                        CornerRadius="4" Padding="6,2"
+                        Background="{DynamicResource AccentSoftBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
+                    <TextBlock Text="В буфере" FontSize="9.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentTextBrush}" />
+                </Border>
+            </Grid>
+
+            <!-- Actions row -->
+            <UniformGrid Grid.Row="2" Columns="4">
+                <Button Style="{StaticResource FlatButton}" Height="26" Padding="0" Margin="0,0,4,0"
+                        FontSize="11" Content="Обрезать" Click="OnTrimClick" ToolTip="Обрезать начало или конец" />
+                <Button Style="{StaticResource FlatButton}" Height="26" Padding="0" Margin="0,0,4,0"
+                        FontSize="11" Content="Копия" Click="OnCopyClick" ToolTip="Копировать файл (Ctrl+V)" />
+                <Button Style="{StaticResource FlatButton}" Height="26" Padding="0" Margin="0,0,4,0"
+                        FontSize="11" Content="Папка" Click="OnFolderClick" ToolTip="Показать в Проводнике" />
+                <Button Style="{StaticResource FlatButton}" Height="26" Padding="0"
+                        FontSize="11" Content="Удалить" Click="OnDeleteClick" ToolTip="Удалить запись" />
+            </UniformGrid>
+        </Grid>
+    </Border>
+</Window>
