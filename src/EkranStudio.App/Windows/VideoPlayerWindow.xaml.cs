@@ -148,6 +148,16 @@ public partial class VideoPlayerWindow : Window
             e.Handled = true;
             Close();
         }
+        else if (e.Key is Key.Left or Key.Right && Player.NaturalDuration.HasTimeSpan)
+        {
+            e.Handled = true;
+            double delta = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 2.0 : 0.5;
+            if (e.Key == Key.Left) delta = -delta;
+            double next = Math.Clamp(Player.Position.TotalSeconds + delta, 0, Player.NaturalDuration.TimeSpan.TotalSeconds);
+            Player.Position = TimeSpan.FromSeconds(next);
+            SeekSlider.Value = next;
+            UpdateTimeLabel();
+        }
     }
 
     private void OnSeekStart(object sender, DragStartedEventArgs e) => _dragging = true;
@@ -271,7 +281,8 @@ public partial class VideoPlayerWindow : Window
                 _trimStart,
                 _trimEnd,
                 _item.Format,
-                App.Logger);
+                App.Logger,
+                exactReencode: ExactTrimCheck.IsChecked == true);
 
             if (!ok)
             {

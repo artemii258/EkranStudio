@@ -253,20 +253,6 @@ public sealed class RecordingStateSnapshot
     public string? Warning { get; init; }
 }
 
-public sealed class DiagnosticsInfo
-{
-    public string AppVersion { get; init; } = "1.0.0";
-    public string OsName { get; init; } = string.Empty;
-    public int OsBuild { get; init; }
-    public string DotNetVersion { get; init; } = string.Empty;
-    public bool SupportsExcludeFromCapture { get; init; }
-    public bool FfmpegAvailable { get; init; }
-    public string FfmpegPath { get; init; } = string.Empty;
-    public string LogPath { get; init; } = string.Empty;
-    public string LastCaptureBackend { get; init; } = "—";
-    public string LastEncoder { get; init; } = "—";
-}
-
 public sealed record ThemeDefinition(
     string Id,
     string Name,

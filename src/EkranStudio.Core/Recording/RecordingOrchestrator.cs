@@ -39,6 +39,7 @@ public sealed class RecordingOrchestrator : IDisposable
     private readonly AppLogger _logger;
     private readonly object _stateLock = new();
     private readonly object _bufferLock = new();
+    private readonly object _clockLock = new();
 
     private PreparedSession? _session;
     private readonly CursorAndClickOverlay _clickOverlay = new();
@@ -100,100 +101,164 @@ public sealed class RecordingOrchestrator : IDisposable
         var warnings = new List<string>();
         _clickOverlay.ClearClicks();
 
-        IVideoCaptureSource capturer = CreateCapturer(settings, mode, monitor, region, windowHandle, warnings);
-        LastCaptureBackend = capturer.BackendName;
+        IVideoCaptureSource? capturer = null;
+        WasapiAudioMixer? audioMixer = null;
+        FfmpegPipeEncoder? encoder = null;
 
-        int bufLen = capturer.FrameByteLength;
-        byte[] frameBuffer = new byte[bufLen];
-        capturer.TryCaptureFrame(frameBuffer);
-
-        ct.ThrowIfCancellationRequested();
-
-        var audioMixer = new WasapiAudioMixer(
-            settings.RecordSystemAudio,
-            settings.RecordMic,
-            settings.MicDeviceId,
-            _logger,
-            settings.MicNoiseGate);
-        warnings.AddRange(audioMixer.Warnings);
-
-        Directory.CreateDirectory(settings.OutputDir);
-        var now = DateTime.Now;
-        string fileName = FormatUtils.BuildRecordingFileName(now, settings.Format);
-        string outputPath = Path.Combine(settings.OutputDir, fileName);
-        int counter = 1;
-        while (File.Exists(outputPath))
-        {
-            string stem = Path.GetFileNameWithoutExtension(fileName);
-            string ext = Path.GetExtension(fileName);
-            fileName = $"{stem}_{counter}{ext}";
-            outputPath = Path.Combine(settings.OutputDir, fileName);
-            counter++;
-        }
-
-        string encoderName = await Task.Run(
-            () => FfmpegPipeEncoder.SelectEncoder(FfmpegPath, settings.Format, settings.EncoderMode, _logger), ct);
-        LastEncoder = encoderName;
-
-        FfmpegPipeEncoder encoder;
         try
         {
-            encoder = new FfmpegPipeEncoder(
-                FfmpegPath,
-                outputPath,
-                capturer.Width,
-                capturer.Height,
-                settings.Fps,
-                settings.Format,
-                settings.Quality,
-                audioMixer.HasAnyAudio,
-                encoderName,
+            capturer = CreateCapturer(settings, mode, monitor, region, windowHandle, warnings);
+            LastCaptureBackend = capturer.BackendName;
+
+            int bufLen = capturer.FrameByteLength;
+            byte[] frameBuffer = new byte[bufLen];
+            capturer.TryCaptureFrame(frameBuffer);
+
+            ct.ThrowIfCancellationRequested();
+
+            audioMixer = new WasapiAudioMixer(
+                settings.RecordSystemAudio,
+                settings.RecordMic,
+                settings.MicDeviceId,
                 _logger,
-                capturer.FfmpegPixelFormat,
-                capturer.FrameByteLength);
-            await encoder.WaitForVideoPipeConnectedAsync(TimeSpan.FromSeconds(5));
-        }
-        catch (Exception ex) when (encoderName != "libx264" && settings.Format == VideoFormat.Mp4)
-        {
-            _logger.Warn("Orchestrator", $"Encoder {encoderName} failed, falling back to libx264: {ex.Message}");
-            warnings.Add($"Аппаратный кодер {encoderName} недоступен — использован универсальный x264.");
-            encoderName = "libx264";
+                settings.MicNoiseGate);
+            warnings.AddRange(audioMixer.Warnings);
+
+            // Ensure output directory is writable (e.g. unplugged USB drive -> fall back to default Videos folder)
+            string outputDir = settings.OutputDir;
+            try
+            {
+                Directory.CreateDirectory(outputDir);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("Orchestrator", $"OutputDir '{outputDir}' unavailable ({ex.Message}), falling back to default.");
+                outputDir = _store.DefaultOutputDir;
+                Directory.CreateDirectory(outputDir);
+                warnings.Add($"Папка сохранения недоступна — использована стандартная: {outputDir}");
+            }
+
+            // Warn/abort early when disk has < 100 MB free
+            try
+            {
+                string? root = Path.GetPathRoot(Path.GetFullPath(outputDir));
+                if (!string.IsNullOrEmpty(root))
+                {
+                    var drive = new DriveInfo(root);
+                    if (drive.IsReady && drive.AvailableFreeSpace < 100L * 1024 * 1024)
+                    {
+                        throw new InvalidOperationException("Недостаточно свободного места на диске (нужно минимум 100 МБ).");
+                    }
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Ignore DriveInfo failures for network/virtual paths
+            }
+
+            var now = DateTime.Now;
+            string fileName = FormatUtils.BuildRecordingFileName(now, settings.Format);
+            string outputPath = Path.Combine(outputDir, fileName);
+            int counter = 1;
+            while (File.Exists(outputPath))
+            {
+                string stem = Path.GetFileNameWithoutExtension(fileName);
+                string ext = Path.GetExtension(fileName);
+                fileName = $"{stem}_{counter}{ext}";
+                outputPath = Path.Combine(outputDir, fileName);
+                counter++;
+            }
+
+            string encoderName = await Task.Run(
+                () => FfmpegPipeEncoder.SelectEncoder(FfmpegPath, settings.Format, settings.EncoderMode, _logger), ct);
             LastEncoder = encoderName;
-            encoder = new FfmpegPipeEncoder(
-                FfmpegPath,
-                outputPath,
-                capturer.Width,
-                capturer.Height,
-                settings.Fps,
-                settings.Format,
-                settings.Quality,
-                audioMixer.HasAnyAudio,
-                encoderName,
-                _logger,
-                capturer.FfmpegPixelFormat,
-                capturer.FrameByteLength);
-            await encoder.WaitForVideoPipeConnectedAsync(TimeSpan.FromSeconds(5));
+
+            try
+            {
+                encoder = new FfmpegPipeEncoder(
+                    FfmpegPath,
+                    outputPath,
+                    capturer.Width,
+                    capturer.Height,
+                    settings.Fps,
+                    settings.Format,
+                    settings.Quality,
+                    audioMixer.HasAnyAudio,
+                    encoderName,
+                    _logger,
+                    capturer.FfmpegPixelFormat,
+                    capturer.FrameByteLength);
+                await encoder.WaitForVideoPipeConnectedAsync(TimeSpan.FromSeconds(5), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (encoderName != "libx264" && settings.Format == VideoFormat.Mp4)
+            {
+                try { encoder?.Abort(); } catch { /* ignore */ }
+                try { encoder?.Dispose(); } catch { /* ignore */ }
+                encoder = null;
+
+                _logger.Warn("Orchestrator", $"Encoder {encoderName} failed, falling back to libx264: {ex.Message}");
+                warnings.Add($"Аппаратный кодер {encoderName} недоступен — использован универсальный x264.");
+                encoderName = "libx264";
+                LastEncoder = encoderName;
+                encoder = new FfmpegPipeEncoder(
+                    FfmpegPath,
+                    outputPath,
+                    capturer.Width,
+                    capturer.Height,
+                    settings.Fps,
+                    settings.Format,
+                    settings.Quality,
+                    audioMixer.HasAnyAudio,
+                    encoderName,
+                    _logger,
+                    capturer.FfmpegPixelFormat,
+                    capturer.FrameByteLength);
+                await encoder.WaitForVideoPipeConnectedAsync(TimeSpan.FromSeconds(5), ct);
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var session = new PreparedSession
+            {
+                Settings = settings.Clone(),
+                Mode = mode,
+                Capturer = capturer,
+                AudioMixer = audioMixer,
+                Encoder = encoder,
+                FrameBuffer = frameBuffer,
+                OutputPath = outputPath,
+                FileName = fileName,
+                StartedAt = now,
+                Warnings = warnings,
+            };
+
+            lock (_stateLock)
+            {
+                ct.ThrowIfCancellationRequested();
+                _session = session;
+            }
+
+            _logger.Info(
+                "Orchestrator",
+                $"Prepared in {sw.ElapsedMilliseconds} ms | backend={capturer.BackendName} | encoder={encoderName} | {capturer.Width}x{capturer.Height}@{settings.Fps} | sysAudio={audioMixer.HasSystemAudio} | mic={audioMixer.HasMic}");
+            return session;
         }
-
-        var session = new PreparedSession
+        catch
         {
-            Settings = settings.Clone(),
-            Mode = mode,
-            Capturer = capturer,
-            AudioMixer = audioMixer,
-            Encoder = encoder,
-            FrameBuffer = frameBuffer,
-            OutputPath = outputPath,
-            FileName = fileName,
-            StartedAt = now,
-            Warnings = warnings,
-        };
-
-        _session = session;
-        _logger.Info(
-            "Orchestrator",
-            $"Prepared in {sw.ElapsedMilliseconds} ms | backend={capturer.BackendName} | encoder={encoderName} | {capturer.Width}x{capturer.Height}@{settings.Fps} | sysAudio={audioMixer.HasSystemAudio} | mic={audioMixer.HasMic}");
-        return session;
+            try { encoder?.Abort(); } catch { /* ignore */ }
+            try { encoder?.Dispose(); } catch { /* ignore */ }
+            try { audioMixer?.Dispose(); } catch { /* ignore */ }
+            try { capturer?.Dispose(); } catch { /* ignore */ }
+            throw;
+        }
     }
 
     /// <summary>
@@ -495,23 +560,28 @@ public sealed class RecordingOrchestrator : IDisposable
     public bool TogglePause()
     {
         if (_session is null) return false;
-        if (Status == RecordingStatus.Recording)
+        lock (_clockLock)
         {
-            _isPaused = true;
-            _pauseStartedMs = _clock.ElapsedMilliseconds;
-            SetStatus(RecordingStatus.Paused);
-            _logger.Info("Orchestrator", "Paused.");
-            return true;
+            if (Status == RecordingStatus.Recording)
+            {
+                _isPaused = true;
+                _pauseStartedMs = _clock.ElapsedMilliseconds;
+                SetStatus(RecordingStatus.Paused);
+                _logger.Info("Orchestrator", "Paused.");
+                return true;
+            }
+            if (Status == RecordingStatus.Paused)
+            {
+                // Flush stale audio accumulated during pause so resume stays strictly in sync
+                _session.AudioMixer.ClearBuffers();
+                _accumulatedPausedMs += _clock.ElapsedMilliseconds - _pauseStartedMs;
+                _isPaused = false;
+                SetStatus(RecordingStatus.Recording);
+                _logger.Info("Orchestrator", "Resumed.");
+                return false;
+            }
+            return _isPaused;
         }
-        if (Status == RecordingStatus.Paused)
-        {
-            _accumulatedPausedMs += _clock.ElapsedMilliseconds - _pauseStartedMs;
-            _isPaused = false;
-            SetStatus(RecordingStatus.Recording);
-            _logger.Info("Orchestrator", "Resumed.");
-            return false;
-        }
-        return _isPaused;
     }
 
     public bool ToggleMicMute()
@@ -559,8 +629,15 @@ public sealed class RecordingOrchestrator : IDisposable
 
         _pumpCts?.Cancel();
         _captureThread?.Join(TimeSpan.FromSeconds(2));
-        _videoThread?.Join(TimeSpan.FromSeconds(2));
-        _audioThread?.Join(TimeSpan.FromSeconds(2));
+        bool videoJoined = _videoThread?.Join(TimeSpan.FromSeconds(2)) ?? true;
+        bool audioJoined = _audioThread?.Join(TimeSpan.FromSeconds(2)) ?? true;
+        if (!videoJoined || !audioJoined)
+        {
+            // Unblock any pending synchronous NamedPipe write before final join
+            session.Encoder.ClosePipes();
+            if (!videoJoined) _videoThread?.Join(TimeSpan.FromSeconds(1));
+            if (!audioJoined) _audioThread?.Join(TimeSpan.FromSeconds(1));
+        }
         _clock.Stop();
         ReleaseHighResTimer();
 
@@ -730,9 +807,12 @@ public sealed class RecordingOrchestrator : IDisposable
 
     private double GetActiveElapsedMs()
     {
-        if (!_clock.IsRunning) return 0;
-        long now = _isPaused ? _pauseStartedMs : _clock.ElapsedMilliseconds;
-        return Math.Max(0, now - _accumulatedPausedMs);
+        lock (_clockLock)
+        {
+            if (!_clock.IsRunning) return 0;
+            long now = _isPaused ? _pauseStartedMs : _clock.ElapsedMilliseconds;
+            return Math.Max(0, now - _accumulatedPausedMs);
+        }
     }
 
     public double GetActiveElapsedSec() => GetActiveElapsedMs() / 1000.0;

@@ -63,7 +63,11 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
-          dotnet publish src/EkranStudio.App/EkranStudio.App.csproj -c Release -r win-x64 --self-contained true -p:Version=$ver -p:AssemblyVersion=$ver.0 -p:FileVersion=$ver.0 -o publish/win-x64
+          $numCore = ($ver -split '[-+]')[0]
+          $parts = @($numCore.Split('.') | Where-Object { $_ -match '^\d+$' })
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $asmVer = ($parts[0..3]) -join '.'
+          dotnet publish src/EkranStudio.App/EkranStudio.App.csproj -c Release -r win-x64 --self-contained true -p:Version=$ver -p:AssemblyVersion=$asmVer -p:FileVersion=$asmVer -o publish/win-x64
 
       - name: Build Inno Setup installer and SHA256SUMS.txt
         shell: pwsh

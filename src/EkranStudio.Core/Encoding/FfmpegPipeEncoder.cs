@@ -20,6 +20,7 @@ public sealed class FfmpegPipeEncoder : IDisposable
 
     private NamedPipeServerStream? _videoPipe;
     private NamedPipeServerStream? _audioPipe;
+    private readonly object _pipeLock = new();
     private Process? _process;
     private readonly System.Text.StringBuilder _stderrTail = new();
     private readonly object _stderrLock = new();
@@ -133,13 +134,15 @@ public sealed class FfmpegPipeEncoder : IDisposable
         });
     }
 
-    public async Task WaitForVideoPipeConnectedAsync(TimeSpan timeout)
+    public async Task WaitForVideoPipeConnectedAsync(TimeSpan timeout, CancellationToken ct = default)
     {
         if (_videoConnectTask is null) return;
-        using var cts = new CancellationTokenSource(timeout);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
         var completed = await Task.WhenAny(_videoConnectTask, Task.Delay(Timeout.Infinite, cts.Token));
         if (completed != _videoConnectTask)
         {
+            ct.ThrowIfCancellationRequested();
             throw new TimeoutException($"FFmpeg не подключился к видеоканалу за {timeout.TotalSeconds:0.#} с. {GetStderrTail()}");
         }
         await _videoConnectTask;
@@ -160,16 +163,32 @@ public sealed class FfmpegPipeEncoder : IDisposable
 
     public void WriteVideoFrame(byte[] bgraBuffer, int length)
     {
-        var pipe = _videoPipe;
+        NamedPipeServerStream? pipe;
+        lock (_pipeLock) pipe = _videoPipe;
         if (pipe is null || !pipe.IsConnected) return;
-        pipe.Write(bgraBuffer, 0, length);
+        try
+        {
+            pipe.Write(bgraBuffer, 0, length);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Pipe closed cleanly during shutdown
+        }
     }
 
     public void WriteAudioPcm(byte[] pcmBuffer, int offset, int length)
     {
-        var pipe = _audioPipe;
+        NamedPipeServerStream? pipe;
+        lock (_pipeLock) pipe = _audioPipe;
         if (pipe is null || !pipe.IsConnected) return;
-        pipe.Write(pcmBuffer, offset, length);
+        try
+        {
+            pipe.Write(pcmBuffer, offset, length);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Pipe closed cleanly during shutdown
+        }
     }
 
     public async Task<(bool Ok, int ExitCode, string StderrTail)> FinishAsync(TimeSpan timeout)
@@ -218,15 +237,22 @@ public sealed class FfmpegPipeEncoder : IDisposable
         catch { /* ignore */ }
     }
 
-    private void ClosePipes()
+    public void ClosePipes()
     {
-        try { _videoPipe?.Flush(); } catch { /* ignore */ }
-        try { _videoPipe?.Dispose(); } catch { /* ignore */ }
-        _videoPipe = null;
+        NamedPipeServerStream? video;
+        NamedPipeServerStream? audio;
+        lock (_pipeLock)
+        {
+            video = _videoPipe;
+            audio = _audioPipe;
+            _videoPipe = null;
+            _audioPipe = null;
+        }
 
-        try { _audioPipe?.Flush(); } catch { /* ignore */ }
-        try { _audioPipe?.Dispose(); } catch { /* ignore */ }
-        _audioPipe = null;
+        try { video?.Flush(); } catch { /* ignore */ }
+        try { video?.Dispose(); } catch { /* ignore */ }
+        try { audio?.Flush(); } catch { /* ignore */ }
+        try { audio?.Dispose(); } catch { /* ignore */ }
     }
 
     public string GetStderrTail()
@@ -332,24 +358,30 @@ public sealed class FfmpegPipeEncoder : IDisposable
         double startSec,
         double endSec,
         VideoFormat format,
-        AppLogger? logger = null)
+        AppLogger? logger = null,
+        bool exactReencode = false)
     {
-        var copyArgs = FfmpegArgs.BuildTrimCopyArgs(inputPath, outputPath, startSec, endSec, format);
-        var (ok, stderr) = await RunFfmpegToFileAsync(ffmpegPath, copyArgs, outputPath);
-        if (ok)
+        bool ok;
+        string stderr;
+        if (!exactReencode)
         {
-            logger?.Info("FFmpeg", $"Lossless trim succeeded: {outputPath} ({startSec:0.###}s..{endSec:0.###}s)");
-            return (true, string.Empty);
-        }
+            var copyArgs = FfmpegArgs.BuildTrimCopyArgs(inputPath, outputPath, startSec, endSec, format);
+            (ok, stderr) = await RunFfmpegToFileAsync(ffmpegPath, copyArgs, outputPath);
+            if (ok)
+            {
+                logger?.Info("FFmpeg", $"Lossless trim succeeded: {outputPath} ({startSec:0.###}s..{endSec:0.###}s)");
+                return (true, string.Empty);
+            }
 
-        logger?.Warn("FFmpeg", $"Stream-copy trim failed, retrying with fast re-encode: {stderr}");
-        try { if (File.Exists(outputPath)) File.Delete(outputPath); } catch { /* ignore */ }
+            logger?.Warn("FFmpeg", $"Stream-copy trim failed, retrying with fast re-encode: {stderr}");
+            try { if (File.Exists(outputPath)) File.Delete(outputPath); } catch { /* ignore */ }
+        }
 
         var reencArgs = FfmpegArgs.BuildTrimReencodeArgs(inputPath, outputPath, startSec, endSec, format);
         (ok, stderr) = await RunFfmpegToFileAsync(ffmpegPath, reencArgs, outputPath);
         if (ok)
         {
-            logger?.Info("FFmpeg", $"Re-encode trim succeeded: {outputPath} ({startSec:0.###}s..{endSec:0.###}s)");
+            logger?.Info("FFmpeg", $"{(exactReencode ? "Exact" : "Re-encode")} trim succeeded: {outputPath} ({startSec:0.###}s..{endSec:0.###}s)");
             return (true, string.Empty);
         }
 
@@ -402,13 +434,22 @@ public sealed class FfmpegPipeEncoder : IDisposable
 
             using var proc = Process.Start(psi);
             if (proc is null) return false;
-            bool exited = proc.WaitForExit(4000);
-            if (!exited)
+
+            // Drain stdout & stderr concurrently so >4 KB driver warnings never deadlock the pipe!
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            var drainOut = proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var drainErr = proc.StandardError.ReadToEndAsync(cts.Token);
+            try
+            {
+                proc.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
+                Task.WhenAll(drainOut, drainErr).Wait(TimeSpan.FromMilliseconds(500));
+                return proc.ExitCode == 0;
+            }
+            catch (OperationCanceledException)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
                 return false;
             }
-            return proc.ExitCode == 0;
         }
         catch
         {

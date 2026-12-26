@@ -179,6 +179,11 @@ public sealed class DxgiScreenCapturer : IVideoCaptureSource
                 CreateBgraStagingAndBuffers();
             }
         }
+        catch
+        {
+            DisposeD3D();
+            throw;
+        }
         finally
         {
             matchedOutput?.Dispose();
@@ -359,13 +364,25 @@ public sealed class DxgiScreenCapturer : IVideoCaptureSource
         return true;
     }
 
+    internal static (int X, int Y, int W, int H) ClampCopyBox(int safeX, int safeY, int cropW, int cropH, int texW, int texH)
+    {
+        int x = Math.Clamp(safeX, 0, Math.Max(0, texW - 1));
+        int y = Math.Clamp(safeY, 0, Math.Max(0, texH - 1));
+        int w = Math.Clamp(cropW, 1, Math.Max(1, texW - x));
+        int h = Math.Clamp(cropH, 1, Math.Max(1, texH - y));
+        return (x, y, w, h);
+    }
+
     private bool ReadFrameIntoCleanBuffer(ID3D11Texture2D frameTexture)
     {
+        var texDesc = frameTexture.Description;
+        var (sx, sy, cw, ch) = ClampCopyBox(_safeCropX, _safeCropY, _cropWidth, _cropHeight, (int)texDesc.Width, (int)texDesc.Height);
+
         if (_nv12Converter is not null)
         {
             try
             {
-                _nv12Converter.ConvertAndReadback(frameTexture, _safeCropX, _safeCropY, _cropWidth, _cropHeight, _cleanFrameBuffer);
+                _nv12Converter.ConvertAndReadback(frameTexture, sx, sy, cw, ch, _cleanFrameBuffer);
                 return true;
             }
             catch (Exception ex)
@@ -379,7 +396,7 @@ public sealed class DxgiScreenCapturer : IVideoCaptureSource
         }
 
         if (_stagingBgraTexture is null) return false;
-        ReadbackBgra(frameTexture);
+        ReadbackBgra(frameTexture, sx, sy, cw, ch);
         return true;
     }
 
@@ -397,22 +414,25 @@ public sealed class DxgiScreenCapturer : IVideoCaptureSource
         }
     }
 
-    private void ReadbackBgra(ID3D11Texture2D frameTexture)
+    private unsafe void ReadbackBgra(ID3D11Texture2D frameTexture, int srcX, int srcY, int copyW, int copyH)
     {
-        var srcBox = new Box(_safeCropX, _safeCropY, 0, _safeCropX + _cropWidth, _safeCropY + _cropHeight, 1);
+        var srcBox = new Box(srcX, srcY, 0, srcX + copyW, srcY + copyH, 1);
         _context!.CopySubresourceRegion(_stagingBgraTexture!, 0, 0, 0, 0, frameTexture, 0, srcBox);
 
         var mapped = _context.Map(_stagingBgraTexture!, 0, MapMode.Read, MapFlags.None);
         try
         {
+            bool shrunk = copyW < _cropWidth || copyH < _cropHeight;
             if (_lockedNv12 && _cpuBgraScratch is not null)
             {
-                CopyStagingBgra(mapped.DataPointer, (int)mapped.RowPitch, _cpuBgraScratch);
+                if (shrunk) Array.Clear(_cpuBgraScratch, 0, _cpuBgraScratch.Length);
+                CopyStagingBgra(mapped.DataPointer, (int)mapped.RowPitch, _cpuBgraScratch, copyW, copyH);
                 ConvertBgraToNv12Cpu(_cpuBgraScratch, _cleanFrameBuffer, _cropWidth, _cropHeight);
             }
             else
             {
-                CopyStagingBgra(mapped.DataPointer, (int)mapped.RowPitch, _cleanFrameBuffer);
+                if (shrunk) Array.Clear(_cleanFrameBuffer, 0, _cleanFrameBuffer.Length);
+                CopyStagingBgra(mapped.DataPointer, (int)mapped.RowPitch, _cleanFrameBuffer, copyW, copyH);
             }
         }
         finally
@@ -459,24 +479,25 @@ public sealed class DxgiScreenCapturer : IVideoCaptureSource
         }
     }
 
-    private unsafe void CopyStagingBgra(IntPtr srcBase, int srcPitch, byte[] dst)
+    private unsafe void CopyStagingBgra(IntPtr srcBase, int srcPitch, byte[] dst, int copyW, int copyH)
     {
-        int rowBytes = _cropWidth * 4;
+        int dstRowBytes = _cropWidth * 4;
+        int copyRowBytes = copyW * 4;
         byte* srcPtr = (byte*)srcBase;
         fixed (byte* dstPtr = dst)
         {
-            if (srcPitch == rowBytes)
+            if (srcPitch == dstRowBytes && copyW == _cropWidth && copyH == _cropHeight)
             {
                 Buffer.MemoryCopy(srcPtr, dstPtr, dst.Length, dst.Length);
                 return;
             }
-            for (int y = 0; y < _cropHeight; y++)
+            for (int y = 0; y < copyH; y++)
             {
                 Buffer.MemoryCopy(
                     srcPtr + y * srcPitch,
-                    dstPtr + y * rowBytes,
-                    rowBytes,
-                    rowBytes);
+                    dstPtr + y * dstRowBytes,
+                    dstRowBytes,
+                    copyRowBytes);
             }
         }
     }

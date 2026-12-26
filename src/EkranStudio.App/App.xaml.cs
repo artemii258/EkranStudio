@@ -62,6 +62,7 @@ public partial class App : Application
         Logger = new AppLogger(Store.UserDataDir);
         ThemeManager.Apply(Store.GetSettings().Theme);
         Updates = new UpdateService(Logger);
+        UpdateService.CleanupOldDownloads(Logger);
 
         try
         {
@@ -163,10 +164,17 @@ public partial class App : Application
 
         try
         {
-            _lastUpdateCheckUtc = DateTime.UtcNow;
             var result = await Updates.CheckForUpdateAsync(ct: ct);
+            if (!result.Success)
+            {
+                // Do NOT stamp _lastUpdateCheckUtc on transient network failure (e.g. Wi-Fi waking after sleep)
+                // so the 30-min timer retries cleanly instead of waiting 12 hours!
+                return result;
+            }
 
-            if (result.Success && result.Update is { IsUpdateAvailable: true } info)
+            _lastUpdateCheckUtc = DateTime.UtcNow;
+
+            if (result.Update is { IsUpdateAvailable: true } info)
             {
                 AvailableUpdate = info;
                 var settings = Store.GetSettings();

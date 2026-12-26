@@ -1,7 +1,7 @@
 ; EkranStudio — Russian Inno Setup 6 Installer
 #define AppName "ЭкранСтудио"
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 #define AppPublisher "ЭкранСтудио"
 #define AppExeName "EkranStudio.exe"

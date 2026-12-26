@@ -498,6 +498,36 @@ public sealed class UpdateService : IDisposable
         }
     }
 
+    public static void CleanupOldDownloads(AppLogger? logger = null, TimeSpan? minAge = null)
+    {
+        try
+        {
+            string updatesDir = Path.Combine(Path.GetTempPath(), "EkranStudio-Updates");
+            if (!Directory.Exists(updatesDir)) return;
+
+            DateTime cutoff = DateTime.UtcNow - (minAge ?? TimeSpan.FromHours(1));
+            foreach (var file in Directory.GetFiles(updatesDir))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) <= cutoff)
+                    {
+                        File.Delete(file);
+                        logger?.Info("Update", $"Removed stale update temp file: {Path.GetFileName(file)}");
+                    }
+                }
+                catch
+                {
+                    // Ignore locked/in-use installer
+                }
+            }
+        }
+        catch
+        {
+            // Never fail startup over temp cleanup
+        }
+    }
+
     public static bool LaunchInstaller(string installerPath, bool silent = true)
     {
         if (!File.Exists(installerPath)) return false;

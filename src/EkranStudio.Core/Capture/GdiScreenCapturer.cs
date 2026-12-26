@@ -107,8 +107,16 @@ public sealed class GdiScreenCapturer : IVideoCaptureSource
                 }
                 _lastWinW = rect.Width;
                 _lastWinH = rect.Height;
-                clickOriginX = rect.Left;
-                clickOriginY = rect.Top;
+                if (SourceEnumerator.GetExtendedWindowRect(_windowHandle, out var extRect))
+                {
+                    clickOriginX = extRect.Left;
+                    clickOriginY = extRect.Top;
+                }
+                else
+                {
+                    clickOriginX = rect.Left;
+                    clickOriginY = rect.Top;
+                }
                 bool ok = SourceEnumerator.PrintWindow(_windowHandle, _memDc, PW_RENDERFULLCONTENT);
                 if (!ok)
                 {

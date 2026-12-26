@@ -180,9 +180,6 @@ public static class SourceEnumerator
     [DllImport("user32.dll")]
     public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
-
     public static List<MonitorInfoItem> GetMonitors()
     {
         var list = new List<MonitorInfoItem>();
@@ -281,7 +278,7 @@ public static class SourceEnumerator
                 ProcessName = procName,
                 Width = rect.Width,
                 Height = rect.Height,
-                IconPng = TryGetWindowIconPng(hWnd),
+                IconPng = null,
             });
 
             return true;
@@ -410,28 +407,5 @@ public static class SourceEnumerator
         };
         IntPtr dib = CreateDIBSection(memDc, ref bi, DIB_RGB_COLORS, out IntPtr bits, IntPtr.Zero, 0);
         return (memDc, dib, bits);
-    }
-
-    private static byte[]? TryGetWindowIconPng(IntPtr hwnd)
-    {
-        try
-        {
-            SendMessageTimeout(hwnd, 0x007F, (IntPtr)2, IntPtr.Zero, 0x0002, 50, out IntPtr hIcon); // WM_GETICON ICON_SMALL2
-            if (hIcon == IntPtr.Zero)
-            {
-                SendMessageTimeout(hwnd, 0x007F, (IntPtr)1, IntPtr.Zero, 0x0002, 50, out hIcon); // ICON_BIG
-            }
-            if (hIcon == IntPtr.Zero) return null;
-
-            using var icon = Icon.FromHandle(hIcon);
-            using var bmp = icon.ToBitmap();
-            using var ms = new MemoryStream();
-            bmp.Save(ms, ImageFormat.Png);
-            return ms.ToArray();
-        }
-        catch
-        {
-            return null;
-        }
     }
 }

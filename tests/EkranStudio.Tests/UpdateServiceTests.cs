@@ -169,6 +169,32 @@ public class UpdateServiceTests
         Assert.False(File.Exists(expectedBadPath + ".part"));
     }
 
+    [Fact]
+    public void CleanupOldDownloads_RemovesOnlyStaleFiles()
+    {
+        string updatesDir = Path.Combine(Path.GetTempPath(), "EkranStudio-Updates");
+        Directory.CreateDirectory(updatesDir);
+        string staleFile = Path.Combine(updatesDir, $"stale_{Guid.NewGuid():N}.exe");
+        string freshFile = Path.Combine(updatesDir, $"fresh_{Guid.NewGuid():N}.exe");
+        try
+        {
+            File.WriteAllText(staleFile, "old");
+            File.SetLastWriteTimeUtc(staleFile, DateTime.UtcNow - TimeSpan.FromHours(2));
+            File.WriteAllText(freshFile, "new");
+            File.SetLastWriteTimeUtc(freshFile, DateTime.UtcNow);
+
+            UpdateService.CleanupOldDownloads(minAge: TimeSpan.FromHours(1));
+
+            Assert.False(File.Exists(staleFile));
+            Assert.True(File.Exists(freshFile));
+        }
+        finally
+        {
+            try { if (File.Exists(staleFile)) File.Delete(staleFile); } catch { }
+            try { if (File.Exists(freshFile)) File.Delete(freshFile); } catch { }
+        }
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

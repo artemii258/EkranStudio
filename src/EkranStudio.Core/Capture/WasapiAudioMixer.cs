@@ -19,6 +19,8 @@ public sealed class WasapiAudioMixer : IDisposable
     private readonly AppLogger? _logger;
     private WasapiLoopbackCapture? _loopback;
     private WasapiCapture? _micCapture;
+    private BufferedWaveProvider? _loopbackBuffer;
+    private BufferedWaveProvider? _micBuffer;
     private VolumeSampleProvider? _micVolume;
     private MixingSampleProvider? _mixer;
     private IWaveProvider? _output16;
@@ -109,6 +111,12 @@ public sealed class WasapiAudioMixer : IDisposable
         }
     }
 
+    public void ClearBuffers()
+    {
+        try { _loopbackBuffer?.ClearBuffer(); } catch { /* ignore */ }
+        try { _micBuffer?.ClearBuffer(); } catch { /* ignore */ }
+    }
+
     public int ReadPcm16(byte[] buffer, int offset, int count)
     {
         if (_output16 is null) return 0;
@@ -139,6 +147,7 @@ public sealed class WasapiAudioMixer : IDisposable
                     _logger?.Warn("Audio", $"Loopback stopped with error: {e.Exception.Message}");
             };
             _loopback = loopback;
+            _loopbackBuffer = buffered;
             return AdaptToTargetFormat(buffered);
         }
         catch (Exception ex)
@@ -181,6 +190,7 @@ public sealed class WasapiAudioMixer : IDisposable
                     _logger?.Warn("Audio", $"Mic stopped with error: {e.Exception.Message}");
             };
             _micCapture = capture;
+            _micBuffer = buffered;
             return AdaptToTargetFormat(buffered);
         }
         catch (Exception ex)

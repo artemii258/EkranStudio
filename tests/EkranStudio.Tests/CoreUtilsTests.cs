@@ -267,6 +267,47 @@ public class CoreUtilsTests
         Assert.Contains("speed", amf);
     }
 
+    [Fact]
+    public void DxgiClampCopyBox_ClampsSafelyWhenResolutionShrinks()
+    {
+        // Normal crop fits inside texture
+        Assert.Equal((100, 50, 800, 600), DxgiScreenCapturer.ClampCopyBox(100, 50, 800, 600, 1920, 1080));
+        // Resolution shrunk below crop size
+        Assert.Equal((100, 50, 1180, 670), DxgiScreenCapturer.ClampCopyBox(100, 50, 1920, 1080, 1280, 720));
+        // Origin past right/bottom edge clamps safely
+        Assert.Equal((1023, 767, 1, 1), DxgiScreenCapturer.ClampCopyBox(1500, 900, 400, 300, 1024, 768));
+    }
+
+    [Fact]
+    public void FfmpegArgs_BuildTrimReencodeArgs_SupportsMp4AndWebm()
+    {
+        var mp4 = FfmpegArgs.BuildTrimReencodeArgs("in.mp4", "out.mp4", 0.5, 2.75, VideoFormat.Mp4);
+        Assert.Contains("libx264", mp4);
+        Assert.Contains("yuv420p", mp4);
+        Assert.Contains("+faststart", mp4);
+        Assert.Contains("0.5", mp4);
+        Assert.Contains("2.75", mp4);
+
+        var webm = FfmpegArgs.BuildTrimReencodeArgs("in.webm", "out.webm", 1.0, 3.0, VideoFormat.Webm);
+        Assert.Contains("libvpx", webm);
+        Assert.Contains("libopus", webm);
+    }
+
+    [Fact]
+    public void FfmpegPipeEncoder_SelectEncoder_CompletesCleanlyWithoutDeadlock()
+    {
+        try
+        {
+            string ff = FfmpegPipeEncoder.ResolveFfmpegPath();
+            string enc = FfmpegPipeEncoder.SelectEncoder(ff, VideoFormat.Mp4, EncoderMode.HardwareAuto);
+            Assert.Contains(enc, new[] { "h264_nvenc", "h264_qsv", "h264_amf", "libx264" });
+        }
+        catch (FileNotFoundException)
+        {
+            // Skip in environments without bundled ffmpeg.exe
+        }
+    }
+
     private sealed class ConstantSampleProvider(WaveFormat format, float[] data) : ISampleProvider
     {
         private int _pos;

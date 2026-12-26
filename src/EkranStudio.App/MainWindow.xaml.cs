@@ -36,7 +36,12 @@ public partial class MainWindow : Window
     private readonly TrayManager _tray = new();
     private readonly MicLevelMonitor _micMonitor = new();
     private readonly InputActivityMonitor _inputMonitor = new();
-    private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromSeconds(1.8) };
+    private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
+
+    private readonly Action<UpdateInfo, bool> _onUpdateAvailableHandler;
+    private readonly Action<RecordingStateSnapshot> _onStateChangedHandler;
+    private readonly Action<RecordingItem, IReadOnlyList<string>> _onRecordingSavedHandler;
+    private readonly Action<string> _onUnexpectedStopHandler;
 
     private RegionBorderWindow? _borderWindow;
     private CountdownWindow? _countdownWindow;
@@ -44,6 +49,7 @@ public partial class MainWindow : Window
     private KeystrokeHudWindow? _keystrokeHud;
     private PostRecordToastWindow? _postToast;
     private UpdateToastWindow? _updateToast;
+    private CancellationTokenSource? _updateCts;
     private bool _isUpdating;
     private readonly List<RegionSelectorWindow> _selectors = [];
 
@@ -79,10 +85,16 @@ public partial class MainWindow : Window
         _hotkeys.HotkeyPressed += action => Dispatcher.Invoke(() => HandleHotkey(action));
         _inputMonitor.MouseClicked += (x, y, isRight) => App.Orchestrator.NotifyMouseClick(x, y, isRight);
         _inputMonitor.KeystrokeFormatted += label => Dispatcher.BeginInvoke(() => _keystrokeHud?.ShowKeystroke(label));
-        App.UpdateAvailable += (info, showToast) => Dispatcher.BeginInvoke(() => OnUpdateAvailable(info, showToast));
-        App.Orchestrator.StateChanged += state => Dispatcher.Invoke(() => ApplyRecordingState(state));
-        App.Orchestrator.RecordingSaved += (item, warnings) => Dispatcher.Invoke(() => OnRecordingSaved(item, warnings));
-        App.Orchestrator.UnexpectedStop += msg => Dispatcher.Invoke(() => _ = HandleUnexpectedStopAsync(msg));
+
+        _onUpdateAvailableHandler = (info, showToast) => Dispatcher.BeginInvoke(() => OnUpdateAvailable(info, showToast));
+        _onStateChangedHandler = state => Dispatcher.BeginInvoke(() => ApplyRecordingState(state));
+        _onRecordingSavedHandler = (item, warnings) => Dispatcher.BeginInvoke(() => OnRecordingSaved(item, warnings));
+        _onUnexpectedStopHandler = msg => Dispatcher.BeginInvoke(() => _ = HandleUnexpectedStopAsync(msg));
+
+        App.UpdateAvailable += _onUpdateAvailableHandler;
+        App.Orchestrator.StateChanged += _onStateChangedHandler;
+        App.Orchestrator.RecordingSaved += _onRecordingSavedHandler;
+        App.Orchestrator.UnexpectedStop += _onUnexpectedStopHandler;
 
         _micMonitor.LevelChanged += level => Dispatcher.BeginInvoke(() =>
         {
@@ -106,6 +118,7 @@ public partial class MainWindow : Window
         };
 
         Loaded += OnLoaded;
+        Deactivated += (_, _) => { if (_capturingAction is not null) CancelHotkeyCapture(); };
         StateChanged += (_, _) => SyncWindowChromeState();
         PreviewKeyDown += OnMainPreviewKeyDown;
     }
@@ -304,10 +317,13 @@ public partial class MainWindow : Window
         if (png is { Length: > 0 })
         {
             var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.StreamSource = new MemoryStream(png);
-            bmp.EndInit();
+            using (var ms = new MemoryStream(png))
+            {
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+            }
             bmp.Freeze();
             PreviewImage.Source = bmp;
             PreviewEmptyText.Visibility = Visibility.Collapsed;
@@ -379,6 +395,7 @@ public partial class MainWindow : Window
     private void OnNavChanged(object sender, RoutedEventArgs e)
     {
         if (RecorderView is null || LibraryView is null || SettingsView is null) return;
+        if (_capturingAction is not null && TabSettings.IsChecked != true) CancelHotkeyCapture();
         RecorderView.Visibility = TabRecorder.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         LibraryView.Visibility = TabLibrary.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SettingsView.Visibility = TabSettings.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -432,6 +449,11 @@ public partial class MainWindow : Window
             Hide();
             _micMonitor.Stop();
         }
+        else if (!_isQuitting && App.Orchestrator.Status is RecordingStatus.Recording or RecordingStatus.Paused)
+        {
+            e.Cancel = true;
+            QuitApplication();
+        }
         else
         {
             CleanupAll();
@@ -450,7 +472,32 @@ public partial class MainWindow : Window
 
     private void QuitApplication()
     {
+        if (_isQuitting) return;
+        if (App.Orchestrator.Status is RecordingStatus.Recording or RecordingStatus.Paused)
+        {
+            _ = FinishRecordingAndQuitAsync();
+            return;
+        }
+        if (App.Orchestrator.Status == RecordingStatus.Countdown)
+        {
+            CancelCountdown();
+        }
         _isQuitting = true;
+        CleanupAll();
+        Application.Current.Shutdown();
+    }
+
+    private async Task FinishRecordingAndQuitAsync()
+    {
+        _isQuitting = true;
+        try
+        {
+            await StopRecordingAsync();
+        }
+        catch
+        {
+            // Ignore shutdown save errors
+        }
         CleanupAll();
         Application.Current.Shutdown();
     }
@@ -458,6 +505,18 @@ public partial class MainWindow : Window
     private void CleanupAll()
     {
         _previewTimer.Stop();
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
+        _updateCts = null;
+        _countdownCts?.Cancel();
+        _countdownCts?.Dispose();
+        _countdownCts = null;
+
+        App.UpdateAvailable -= _onUpdateAvailableHandler;
+        App.Orchestrator.StateChanged -= _onStateChangedHandler;
+        App.Orchestrator.RecordingSaved -= _onRecordingSavedHandler;
+        App.Orchestrator.UnexpectedStop -= _onUnexpectedStopHandler;
+
         _inputMonitor.Dispose();
         _micMonitor.Dispose();
         CloseRegionSelectors();
@@ -578,13 +637,8 @@ public partial class MainWindow : Window
 
     private void CancelCountdown()
     {
-        _countdownCts?.Cancel();
-        _inputMonitor.Stop();
-        _keystrokeHud?.HideHud();
-        _countdownWindow?.CloseSafely();
-        _borderWindow?.Hide();
-        App.Orchestrator.Abort();
-        UpdateMicMonitor();
+        // Single-owner teardown: cancelling _countdownCts triggers StartRecordingAsync's OperationCanceledException handler
+        try { _countdownCts?.Cancel(); } catch { /* ignore */ }
     }
 
     private async Task StartRecordingAsync(RegionRect? overrideRegion = null)
@@ -707,10 +761,29 @@ public partial class MainWindow : Window
                 if (_settings.ShowKeystrokeHud)
                 {
                     EnsureKeystrokeHud();
-                    int hudL = region is not null && mode == CaptureMode.Region ? region.MonitorLeft + region.X : (monitor?.Left ?? 0);
-                    int hudT = region is not null && mode == CaptureMode.Region ? region.MonitorTop + region.Y : (monitor?.Top ?? 0);
-                    int hudW = region is not null && mode == CaptureMode.Region ? region.Width : (monitor?.Width ?? 1920);
-                    int hudH = region is not null && mode == CaptureMode.Region ? region.Height : (monitor?.Height ?? 1080);
+                    int hudL, hudT, hudW, hudH;
+                    if (mode == CaptureMode.Window && windowHandle != IntPtr.Zero)
+                    {
+                        (hudL, hudT, hudW, hudH) = Win32WindowUtils.GetExtendedWindowBounds(windowHandle);
+                        if (session.Capturer.BackendName.StartsWith("WGC", StringComparison.OrdinalIgnoreCase))
+                        {
+                            session.Warnings.Add("Индикатор клавиш виден на экране, но в режиме «Окно (GPU)» не попадает внутрь файла.");
+                        }
+                    }
+                    else if (region is not null && mode == CaptureMode.Region)
+                    {
+                        hudL = region.MonitorLeft + region.X;
+                        hudT = region.MonitorTop + region.Y;
+                        hudW = region.Width;
+                        hudH = region.Height;
+                    }
+                    else
+                    {
+                        hudL = monitor?.Left ?? 0;
+                        hudT = monitor?.Top ?? 0;
+                        hudW = monitor?.Width ?? 1920;
+                        hudH = monitor?.Height ?? 1080;
+                    }
                     _keystrokeHud!.PositionInArea(hudL, hudT, hudW, hudH);
                 }
 
@@ -748,6 +821,8 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _countdownCts?.Dispose();
+            _countdownCts = null;
             _isTransitioning = false;
             if (App.Orchestrator.Status == RecordingStatus.Idle)
             {
@@ -1017,8 +1092,8 @@ public partial class MainWindow : Window
     {
         var card = new Border
         {
-            Width = 246,
-            Margin = new Thickness(0, 0, 10, 10),
+            Width = 248,
+            Margin = new Thickness(0, 0, 8, 10),
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
@@ -1028,17 +1103,24 @@ public partial class MainWindow : Window
 
         var stack = new StackPanel();
 
-        // Thumbnail
+        // Thumbnail (guarded so one corrupt jpg never breaks the Library tab)
         var thumbGrid = new Grid { Height = 136, Background = Brushes.Black, Cursor = Cursors.Hand };
         if (!string.IsNullOrEmpty(item.ThumbnailPath) && File.Exists(item.ThumbnailPath))
         {
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.UriSource = new Uri(item.ThumbnailPath);
-            bmp.EndInit();
-            bmp.Freeze();
-            thumbGrid.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill });
+            try
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.UriSource = new Uri(item.ThumbnailPath);
+                bmp.EndInit();
+                bmp.Freeze();
+                thumbGrid.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill });
+            }
+            catch
+            {
+                // Ignore corrupt thumbnail
+            }
         }
 
         var fmtBadge = new Border
@@ -1067,8 +1149,8 @@ public partial class MainWindow : Window
         thumbGrid.MouseLeftButtonUp += (_, _) => OpenPlayer(item);
         stack.Children.Add(thumbGrid);
 
-        // Info + buttons
-        var infoPanel = new StackPanel { Margin = new Thickness(9, 8, 9, 8) };
+        // Info + buttons (sized cleanly so all 5 actions fit inside 248px card with room to spare)
+        var infoPanel = new StackPanel { Margin = new Thickness(8, 7, 8, 7) };
         var titleBlock = new TextBlock
         {
             Text = item.FileName,
@@ -1093,10 +1175,19 @@ public partial class MainWindow : Window
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
         DockPanel.SetDock(rightBtns, Dock.Right);
 
-        var delBtn = MakeTinyButton("Удалить", "Удалить запись и файл");
+        var delBtn = new Button
+        {
+            Content = "✕",
+            ToolTip = "Удалить в корзину",
+            Width = 24,
+            Height = 23,
+            Padding = new Thickness(0),
+            FontSize = 10.5,
+            Style = (Style)Application.Current.Resources["FlatButton"],
+        };
         delBtn.Click += (_, _) =>
         {
-            if (MessageBox.Show($"Удалить файл «{item.FileName}»?", "Удаление записи", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            if (MessageBox.Show($"Удалить файл «{item.FileName}» в корзину?", "Удаление записи", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
                 App.Store.RemoveRecording(item.Id, deleteFile: true);
                 RefreshLibrary();
@@ -1107,10 +1198,12 @@ public partial class MainWindow : Window
 
         var leftBtns = new StackPanel { Orientation = Orientation.Horizontal };
         var playBtn = MakeTinyButton("Открыть", "Воспроизвести / обрезать");
-        playBtn.Margin = new Thickness(0, 0, 4, 0);
+        playBtn.Padding = new Thickness(6, 0, 6, 0);
+        playBtn.Margin = new Thickness(0, 0, 3, 0);
         playBtn.Click += (_, _) => OpenPlayer(item);
         var copyBtn = MakeTinyButton("Копия", "Копировать файл в буфер (Ctrl+V)");
-        copyBtn.Margin = new Thickness(0, 0, 4, 0);
+        copyBtn.Padding = new Thickness(6, 0, 6, 0);
+        copyBtn.Margin = new Thickness(0, 0, 3, 0);
         copyBtn.Click += (_, _) =>
         {
             if (CopyFileToClipboard(item.FilePath))
@@ -1119,12 +1212,14 @@ public partial class MainWindow : Window
             }
         };
         var folderBtn = MakeTinyButton("Папка", "Показать в Проводнике");
-        folderBtn.Margin = new Thickness(0, 0, 4, 0);
+        folderBtn.Padding = new Thickness(6, 0, 6, 0);
+        folderBtn.Margin = new Thickness(0, 0, 3, 0);
         folderBtn.Click += (_, _) =>
         {
             try { Process.Start("explorer.exe", $"/select,\"{item.FilePath}\""); } catch { /* ignore */ }
         };
         var renameBtn = MakeTinyButton("Имя", "Переименовать");
+        renameBtn.Padding = new Thickness(6, 0, 6, 0);
         renameBtn.Click += (_, _) => PromptRename(item);
         leftBtns.Children.Add(playBtn);
         leftBtns.Children.Add(copyBtn);
@@ -1572,6 +1667,11 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnCancelUpdateClick(object sender, RoutedEventArgs e)
+    {
+        try { _updateCts?.Cancel(); } catch { /* ignore */ }
+    }
+
     private async Task StartUpdateInstallAsync(UpdateInfo info)
     {
         if (_isUpdating) return;
@@ -1582,9 +1682,11 @@ public partial class MainWindow : Window
         }
 
         _isUpdating = true;
+        _updateCts = new CancellationTokenSource();
         CheckUpdatesBtn.IsEnabled = false;
         UpdateBanner.Visibility = Visibility.Visible;
         UpdateProgressBar.Visibility = Visibility.Visible;
+        CancelUpdateBtn.Visibility = Visibility.Visible;
         UpdateProgressBar.Value = 0;
         UpdateBannerText.Text = $"Загрузка обновления v{info.LatestVersion}... 0%";
         UpdateStatusText.Text = $"Загрузка v{info.LatestVersion}...";
@@ -1602,16 +1704,21 @@ public partial class MainWindow : Window
                 });
             });
 
-            var dl = await App.Updates.DownloadAndVerifyAsync(info, progress);
+            var dl = await App.Updates.DownloadAndVerifyAsync(info, progress, _updateCts.Token);
             if (!dl.Success || string.IsNullOrEmpty(dl.LocalFilePath))
             {
                 UpdateProgressBar.Visibility = Visibility.Collapsed;
+                CancelUpdateBtn.Visibility = Visibility.Collapsed;
                 UpdateBannerText.Text = $"Доступно обновление v{info.LatestVersion} · Обновить →";
                 UpdateStatusText.Text = dl.ErrorMessage ?? "Ошибка обновления.";
-                ShowMessage(dl.ErrorMessage ?? "Не удалось загрузить обновление.", isError: true);
+                if (!_updateCts.IsCancellationRequested)
+                {
+                    ShowMessage(dl.ErrorMessage ?? "Не удалось загрузить обновление.", isError: true);
+                }
                 return;
             }
 
+            CancelUpdateBtn.Visibility = Visibility.Collapsed;
             UpdateBannerText.Text = "Запуск установщика...";
             UpdateStatusText.Text = $"SHA-256 подтверждён — установка v{info.LatestVersion}...";
 
@@ -1626,6 +1733,9 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _updateCts?.Dispose();
+            _updateCts = null;
+            CancelUpdateBtn.Visibility = Visibility.Collapsed;
             _isUpdating = false;
             CheckUpdatesBtn.IsEnabled = true;
         }
@@ -1639,6 +1749,10 @@ public partial class MainWindow : Window
         string hwLabel = FfmpegPipeEncoder.IsHardwareProbeCompleted
             ? (FfmpegPipeEncoder.CachedHardwareEncoder ?? "нет (x264)")
             : "проверка...";
+        if (_settings.EncoderMode == EncoderMode.Universal && FfmpegPipeEncoder.CachedHardwareEncoder is not null)
+        {
+            hwLabel += " (в настройках: x264)";
+        }
         DiagnosticsText.Text =
             $"Версия: v{UpdateService.GetCurrentAppVersion()}   ·   Система: {OsCompat.GetWindowsDisplayName()} (x64)   ·   .NET {Environment.Version}\n" +
             $"WGC (окна на GPU): {(wgcOk ? "да" : "нет")}   ·   Скрытие панели: {(excl ? "да" : "нет")}   ·   GPU-кодер: {hwLabel}\n" +

@@ -110,12 +110,18 @@
                                    Foreground="{DynamicResource AccentTextBrush}"
                                    VerticalAlignment="Center" />
                     </StackPanel>
-                    <ProgressBar x:Name="UpdateProgressBar" Grid.Column="1" Visibility="Collapsed"
-                                 Width="130" Height="6" Minimum="0" Maximum="100"
-                                 VerticalAlignment="Center" Margin="10,0,0,0"
-                                 Foreground="{DynamicResource AccentBrush}"
-                                 Background="{DynamicResource BorderBrush}"
-                                 BorderThickness="0" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ProgressBar x:Name="UpdateProgressBar" Visibility="Collapsed"
+                                     Width="130" Height="6" Minimum="0" Maximum="100"
+                                     VerticalAlignment="Center" Margin="10,0,0,0"
+                                     Foreground="{DynamicResource AccentBrush}"
+                                     Background="{DynamicResource BorderBrush}"
+                                     BorderThickness="0" />
+                        <Button x:Name="CancelUpdateBtn" Visibility="Collapsed"
+                                Style="{StaticResource FlatButton}"
+                                Height="22" Padding="8,0" Margin="8,0,0,0" FontSize="11"
+                                Content="Отмена" Click="OnCancelUpdateClick" />
+                    </StackPanel>
                 </Grid>
             </Border>
 
