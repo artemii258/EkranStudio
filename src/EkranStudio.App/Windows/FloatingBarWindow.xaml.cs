@@ -11,6 +11,10 @@ namespace EkranStudio.App.Windows;
 
 public partial class FloatingBarWindow : Window
 {
+    private bool _hasCustomPosition;
+    private int _savedPhysX;
+    private int _savedPhysY;
+
     public event Action? ToggleMicRequested;
     public event Action? TogglePauseRequested;
     public event Action? StopRequested;
@@ -41,6 +45,32 @@ public partial class FloatingBarWindow : Window
         int margin = (int)Math.Round(18 * scale);
         int x = work.Left + (work.Width - pw) / 2;
         int y = work.Bottom - ph - margin;
+
+        if (_hasCustomPosition)
+        {
+            var savedCenter = new System.Drawing.Point(_savedPhysX + pw / 2, _savedPhysY + ph / 2);
+            Screen? host = null;
+            foreach (var scr in Screen.AllScreens)
+            {
+                if (scr.WorkingArea.Contains(savedCenter) || scr.Bounds.Contains(savedCenter))
+                {
+                    host = scr;
+                    break;
+                }
+            }
+
+            if (host is not null)
+            {
+                var hw = host.WorkingArea;
+                scale = Win32WindowUtils.GetDpiScaleForPoint(savedCenter.X, savedCenter.Y);
+                pw = (int)Math.Ceiling(316 * scale);
+                ph = (int)Math.Ceiling(46 * scale);
+                int maxX = Math.Max(hw.Left, hw.Right - pw);
+                int maxY = Math.Max(hw.Top, hw.Bottom - ph);
+                x = Math.Clamp(_savedPhysX, hw.Left, maxX);
+                y = Math.Clamp(_savedPhysY, hw.Top, maxY);
+            }
+        }
 
         // Apply WDA_EXCLUDEFROMCAPTURE BEFORE Show() so it never flashes in frame 0
         Win32WindowUtils.MakeToolOverlay(this, excludeFromCapture);
@@ -99,7 +129,17 @@ public partial class FloatingBarWindow : Window
     {
         if (e.ChangedButton == MouseButton.Left)
         {
-            try { DragMove(); } catch { /* ignore */ }
+            try
+            {
+                DragMove();
+                if (Win32WindowUtils.GetWindowRectPhysical(this) is { } rect)
+                {
+                    _savedPhysX = rect.Left;
+                    _savedPhysY = rect.Top;
+                    _hasCustomPosition = true;
+                }
+            }
+            catch { /* ignore */ }
         }
     }
 

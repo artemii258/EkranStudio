@@ -79,7 +79,7 @@
                     <!-- Right: Quick Theme Picker + Window Caption Buttons -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                                 shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                        <ComboBox x:Name="QuickThemeCombo" Width="116" Height="24" Margin="0,0,6,0"
+                        <ComboBox x:Name="QuickThemeCombo" Width="146" Height="24" Margin="0,0,6,0"
                                   FontSize="11.5" SelectionChanged="OnQuickThemeChanged"
                                   ToolTip="Тема оформления" />
                         <Button Style="{StaticResource CaptionButton}" Content="—" FontSize="11" Click="OnMinimize" ToolTip="Свернуть" />
@@ -536,8 +536,18 @@
                                 </Grid>
                                 <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" />
                                 <Grid Margin="0,7">
-                                    <TextBlock Text="Автоматически проверять обновления (каждые 12 часов)" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="Автоматически проверять обновления (каждые 4 часа)" FontSize="12" VerticalAlignment="Center" />
                                     <ToggleButton x:Name="OptAutoCheckUpdates" HorizontalAlignment="Right" Style="{StaticResource SwitchToggle}" Click="OnBehaviorToggle" />
+                                </Grid>
+                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" />
+                                <Grid Margin="0,7">
+                                    <TextBlock Text="Автоматически скачивать и тихо устанавливать обновления" FontSize="12" VerticalAlignment="Center" />
+                                    <ToggleButton x:Name="OptAutoInstallUpdates" HorizontalAlignment="Right" Style="{StaticResource SwitchToggle}" Click="OnBehaviorToggle" />
+                                </Grid>
+                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" />
+                                <Grid Margin="0,7">
+                                    <TextBlock Text="Отправлять анонимные отчёты при сбоях (Sentry)" FontSize="12" VerticalAlignment="Center" />
+                                    <ToggleButton x:Name="OptSendErrorReports" HorizontalAlignment="Right" Style="{StaticResource SwitchToggle}" Click="OnBehaviorToggle" />
                                 </Grid>
                             </StackPanel>
                         </Border>

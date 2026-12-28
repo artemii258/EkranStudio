@@ -82,19 +82,22 @@ public class CoreUtilsTests
             FormatUtils.BuildRecordingFileName(new DateTime(2026, 12, 24, 9, 5, 7), VideoFormat.Mp4));
         Assert.Equal("01:01:01", FormatUtils.FormatDuration(3661));
         Assert.Equal("1.0 КБ", FormatUtils.FormatBytes(1024));
-        Assert.Equal("graphite", FormatUtils.NormalizeThemeId("obsidian"));
-        Assert.Equal("paper", FormatUtils.NormalizeThemeId("light"));
-        Assert.Equal("everforest", FormatUtils.NormalizeThemeId("aurora"));
-        Assert.Equal("nord", FormatUtils.NormalizeThemeId("amber"));
+        Assert.Equal("tokyo-night", FormatUtils.NormalizeThemeId("obsidian"));
+        Assert.Equal("tokyo-night", FormatUtils.NormalizeThemeId("graphite"));
+        Assert.Equal("one-light", FormatUtils.NormalizeThemeId("light"));
+        Assert.Equal("one-light", FormatUtils.NormalizeThemeId("paper"));
+        Assert.Equal("gruvbox", FormatUtils.NormalizeThemeId("everforest"));
+        Assert.Equal("catppuccin", FormatUtils.NormalizeThemeId("nord"));
 
         string tempDir = Path.Combine(Path.GetTempPath(), "EkranStudioTest_" + Guid.NewGuid().ToString("N"));
         try
         {
             var store = new AppStore(tempDir, Path.Combine(tempDir, "videos"));
-            store.UpdateSettings(s => { s.Theme = "everforest"; s.Fps = 60; });
+            store.UpdateSettings(s => { s.Theme = "catppuccin"; s.Fps = 60; s.SendErrorReports = false; });
             var reloaded = new AppStore(tempDir, Path.Combine(tempDir, "videos"));
-            Assert.Equal("everforest", reloaded.GetSettings().Theme);
+            Assert.Equal("catppuccin", reloaded.GetSettings().Theme);
             Assert.Equal(60, reloaded.GetSettings().Fps);
+            Assert.False(reloaded.GetSettings().SendErrorReports);
         }
         finally
         {

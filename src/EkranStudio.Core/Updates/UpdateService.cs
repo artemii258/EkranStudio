@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using EkranStudio.Core.Models;
 using EkranStudio.Core.Utils;
 
 namespace EkranStudio.Core.Updates;
@@ -170,8 +171,8 @@ public sealed class UpdateService : IDisposable
 
             using var resp = await _http.SendAsync(req, ct);
 
-            // Shared office IP / VPN hit GitHub API rate limit -> seamlessly switch to redirect + HEAD fallback!
-            if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+            // Shared office IP / VPN rate limit or transient GitHub API outage -> seamlessly switch to redirect + HEAD fallback!
+            if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests || (int)resp.StatusCode >= 500)
             {
                 _logger?.Warn("Update", $"GitHub API returned {(int)resp.StatusCode}; switching to redirect+HEAD fallback.");
                 return await CheckViaRedirectFallbackAsync(currentVersion, ct);
@@ -287,8 +288,8 @@ public sealed class UpdateService : IDisposable
         }
         catch (Exception ex)
         {
-            _logger?.Warn("Update", $"Primary API update check failed: {ex.Message}");
-            return new UpdateCheckResult(Success: false, Update: null, ErrorMessage: $"Не удалось проверить обновления: {ex.Message}");
+            _logger?.Warn("Update", $"Primary API update check failed ({ex.Message}); trying redirect+HEAD fallback.");
+            return await CheckViaRedirectFallbackAsync(currentVersion, ct);
         }
     }
 
@@ -528,7 +529,66 @@ public sealed class UpdateService : IDisposable
         }
     }
 
-    public static bool LaunchInstaller(string installerPath, bool silent = true)
+    public static string BuildInstallerArguments(bool silent = true, bool autoRelaunch = true, bool startMinimized = false)
+    {
+        if (!silent)
+        {
+            return "/CLOSEAPPLICATIONS";
+        }
+
+        string args = $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH={(autoRelaunch ? "1" : "0")}";
+        if (autoRelaunch && startMinimized)
+        {
+            args += " /MINIMIZED=1";
+        }
+        return args;
+    }
+
+    public static bool IsVerifiedInstallerReady(string? path, string? expectedSha256 = null)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length <= 0) return false;
+            if (!IsHex64(expectedSha256)) return true;
+
+            using var stream = File.OpenRead(path);
+            string actual = Convert.ToHexStringLower(SHA256.HashData(stream));
+            return string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool ShouldShowUpdateReminder(
+        string latestVersion,
+        AppSettings settings,
+        DateTime nowUtc,
+        bool isStartup)
+    {
+        if (string.IsNullOrWhiteSpace(latestVersion)) return false;
+
+        bool isNewVersion = !string.Equals(settings.LastNotifiedUpdateVersion, latestVersion, StringComparison.OrdinalIgnoreCase);
+        if (!isNewVersion && settings.UpdateSnoozeUntilUtc is DateTime snooze && nowUtc < snooze)
+        {
+            return false;
+        }
+
+        if (isStartup || isNewVersion || settings.LastUpdateToastUtc is not DateTime lastToastUtc)
+        {
+            return true;
+        }
+
+        TimeSpan interval = settings.UpdateRemindCount < 3
+            ? TimeSpan.FromHours(2)
+            : TimeSpan.FromHours(6);
+        return nowUtc - lastToastUtc >= interval;
+    }
+
+    public static bool LaunchInstaller(string installerPath, bool silent = true, bool autoRelaunch = true, bool startMinimized = false)
     {
         if (!File.Exists(installerPath)) return false;
         try
@@ -536,7 +596,7 @@ public sealed class UpdateService : IDisposable
             var psi = new ProcessStartInfo
             {
                 FileName = installerPath,
-                Arguments = silent ? "/SILENT /CLOSEAPPLICATIONS" : "/CLOSEAPPLICATIONS",
+                Arguments = BuildInstallerArguments(silent, autoRelaunch, startMinimized),
                 UseShellExecute = true,
             };
             Process.Start(psi);

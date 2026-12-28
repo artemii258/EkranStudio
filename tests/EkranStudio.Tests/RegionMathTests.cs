@@ -51,6 +51,35 @@ public class RegionMathTests
     }
 
     [Fact]
+    public void ResizeAnchoredRect_KeepsOppositeEdgeAnchoredAtMinSize()
+    {
+        // Drag west edge far past right edge -> width clamps to 48, right edge stays at 300
+        var w = RegionMath.ResizeAnchoredRect(100, 100, 200, 150, "w", 500, 0, 1920, 1080, 48);
+        Assert.Equal(48, w.Width);
+        Assert.Equal(300, w.X + w.Width);
+        Assert.Equal(100, w.Y);
+        Assert.Equal(150, w.Height);
+
+        // Drag north edge far past bottom edge -> height clamps to 48, bottom edge stays at 250
+        var n = RegionMath.ResizeAnchoredRect(100, 100, 200, 150, "n", 0, 500, 1920, 1080, 48);
+        Assert.Equal(48, n.Height);
+        Assert.Equal(250, n.Y + n.Height);
+        Assert.Equal(100, n.X);
+        Assert.Equal(200, n.Width);
+
+        // Drag east and south edges inward -> left/top stay anchored at (100, 100)
+        var se = RegionMath.ResizeAnchoredRect(100, 100, 200, 150, "se", -500, -500, 1920, 1080, 48);
+        Assert.Equal((100.0, 100.0, 48.0, 48.0), se);
+
+        // Drag north-west past (0, 0) -> clamps to (0, 0) without moving right/bottom edges
+        var nw = RegionMath.ResizeAnchoredRect(100, 100, 200, 150, "nw", -500, -500, 1920, 1080, 48);
+        Assert.Equal(0, nw.X);
+        Assert.Equal(0, nw.Y);
+        Assert.Equal(300, nw.X + nw.Width);
+        Assert.Equal(250, nw.Y + nw.Height);
+    }
+
+    [Fact]
     public void ToBorderBounds_ExpandsStrictlyOutsideCapturedRegion()
     {
         var region = new RegionRect

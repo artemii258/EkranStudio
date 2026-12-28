@@ -39,9 +39,12 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
 
     private readonly Action<UpdateInfo, bool> _onUpdateAvailableHandler;
+    private readonly Action<UpdateInfo, string> _onUpdateReadyHandler;
+    private readonly Action _onSilentRestartRequestedHandler;
     private readonly Action<RecordingStateSnapshot> _onStateChangedHandler;
     private readonly Action<RecordingItem, IReadOnlyList<string>> _onRecordingSavedHandler;
     private readonly Action<string> _onUnexpectedStopHandler;
+    private DispatcherTimer? _postRecordReminderTimer;
 
     private RegionBorderWindow? _borderWindow;
     private CountdownWindow? _countdownWindow;
@@ -87,11 +90,21 @@ public partial class MainWindow : Window
         _inputMonitor.KeystrokeFormatted += label => Dispatcher.BeginInvoke(() => _keystrokeHud?.ShowKeystroke(label));
 
         _onUpdateAvailableHandler = (info, showToast) => Dispatcher.BeginInvoke(() => OnUpdateAvailable(info, showToast));
+        _onUpdateReadyHandler = (info, _) => Dispatcher.BeginInvoke(() => OnUpdateReady(info));
+        _onSilentRestartRequestedHandler = () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isQuitting) return;
+            _isQuitting = true;
+            CleanupAll();
+            Application.Current.Shutdown();
+        });
         _onStateChangedHandler = state => Dispatcher.BeginInvoke(() => ApplyRecordingState(state));
         _onRecordingSavedHandler = (item, warnings) => Dispatcher.BeginInvoke(() => OnRecordingSaved(item, warnings));
         _onUnexpectedStopHandler = msg => Dispatcher.BeginInvoke(() => _ = HandleUnexpectedStopAsync(msg));
 
         App.UpdateAvailable += _onUpdateAvailableHandler;
+        App.UpdateReady += _onUpdateReadyHandler;
+        App.SilentRestartRequested += _onSilentRestartRequestedHandler;
         App.Orchestrator.StateChanged += _onStateChangedHandler;
         App.Orchestrator.RecordingSaved += _onRecordingSavedHandler;
         App.Orchestrator.UnexpectedStop += _onUnexpectedStopHandler;
@@ -109,7 +122,7 @@ public partial class MainWindow : Window
 
         _previewTimer.Tick += (_, _) =>
         {
-            if (IsVisible && WindowState != WindowState.Minimized &&
+            if (IsActive && IsVisible && WindowState != WindowState.Minimized &&
                 RecorderView.Visibility == Visibility.Visible &&
                 App.Orchestrator.Status == RecordingStatus.Idle)
             {
@@ -119,6 +132,15 @@ public partial class MainWindow : Window
 
         Loaded += OnLoaded;
         Deactivated += (_, _) => { if (_capturingAction is not null) CancelHotkeyCapture(); };
+        Activated += (_, _) =>
+        {
+            if (!_isInitializing && IsLoaded &&
+                RecorderView.Visibility == Visibility.Visible &&
+                App.Orchestrator.Status == RecordingStatus.Idle)
+            {
+                _ = RefreshPreviewAsync();
+            }
+        };
         StateChanged += (_, _) => SyncWindowChromeState();
         PreviewKeyDown += OnMainPreviewKeyDown;
     }
@@ -196,6 +218,8 @@ public partial class MainWindow : Window
         OptKeystrokeHud.IsChecked = _settings.ShowKeystrokeHud;
         OptMicNoiseGate.IsChecked = _settings.MicNoiseGate;
         OptAutoCheckUpdates.IsChecked = _settings.AutoCheckUpdates;
+        OptAutoInstallUpdates.IsChecked = _settings.AutoInstallUpdates;
+        OptSendErrorReports.IsChecked = _settings.SendErrorReports;
 
         OutputDirText.Text = _settings.OutputDir;
         RecHotkeyHint.Text = HotkeyUtils.FormatDisplay(_settings.Hotkeys.ToggleRecording);
@@ -408,7 +432,7 @@ public partial class MainWindow : Window
     private void OnQuickThemeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isInitializing || QuickThemeCombo.SelectedItem is not ComboBoxItem item) return;
-        string themeId = item.Tag?.ToString() ?? "graphite";
+        string themeId = item.Tag?.ToString() ?? "tokyo-night";
         ApplyTheme(themeId);
     }
 
@@ -482,6 +506,7 @@ public partial class MainWindow : Window
         {
             CancelCountdown();
         }
+        TryLaunchPendingUpdateOnExit();
         _isQuitting = true;
         CleanupAll();
         Application.Current.Shutdown();
@@ -498,13 +523,26 @@ public partial class MainWindow : Window
         {
             // Ignore shutdown save errors
         }
+        TryLaunchPendingUpdateOnExit();
         CleanupAll();
         Application.Current.Shutdown();
+    }
+
+    private void TryLaunchPendingUpdateOnExit()
+    {
+        if (App.AvailableUpdate is not { IsUpdateAvailable: true } upd) return;
+        if (!_settings.AutoInstallUpdates && !App.InstallOnExitRequested) return;
+        if (!string.Equals(App.PendingInstallerVersion, upd.LatestVersion, StringComparison.OrdinalIgnoreCase)) return;
+        if (!UpdateService.IsVerifiedInstallerReady(App.PendingInstallerPath, upd.ExpectedSha256)) return;
+
+        App.Logger.Info("Update", $"Applying silent update v{upd.LatestVersion} on exit (no relaunch).");
+        UpdateService.LaunchInstaller(App.PendingInstallerPath!, silent: true, autoRelaunch: false, startMinimized: false);
     }
 
     private void CleanupAll()
     {
         _previewTimer.Stop();
+        _postRecordReminderTimer?.Stop();
         _updateCts?.Cancel();
         _updateCts?.Dispose();
         _updateCts = null;
@@ -513,6 +551,8 @@ public partial class MainWindow : Window
         _countdownCts = null;
 
         App.UpdateAvailable -= _onUpdateAvailableHandler;
+        App.UpdateReady -= _onUpdateReadyHandler;
+        App.SilentRestartRequested -= _onSilentRestartRequestedHandler;
         App.Orchestrator.StateChanged -= _onStateChangedHandler;
         App.Orchestrator.RecordingSaved -= _onRecordingSavedHandler;
         App.Orchestrator.UnexpectedStop -= _onUnexpectedStopHandler;
@@ -791,6 +831,7 @@ public partial class MainWindow : Window
                 {
                     EnsureFloatingBar();
                     _floatingBar!.ShowNearBottom(_settings.HideFloatingBarFromCapture, monitor);
+                    _floatingBar.UpdateState(App.Orchestrator.GetCurrentSnapshot());
                 }
 
                 if (session.Warnings.Count > 0)
@@ -842,7 +883,7 @@ public partial class MainWindow : Window
         _countdownWindow?.CloseSafely();
 
         // Keep desktop clean if post-record toast is enabled and main window was hidden
-        if (!_settings.ShowPostRecordToast || !_settings.HideMainWindowOnRecord)
+        if (!_isQuitting && (!_settings.ShowPostRecordToast || !_settings.HideMainWindowOnRecord))
         {
             ShowAndActivate();
         }
@@ -860,7 +901,7 @@ public partial class MainWindow : Window
         {
             _isTransitioning = false;
             // Play stop chime AFTER WASAPI loopback has stopped so it never leaks into the recording tail
-            if (_settings.PlaySoundCue) StudioSoundCue.PlayStop();
+            if (!_isQuitting && _settings.PlaySoundCue) StudioSoundCue.PlayStop();
         }
         UpdateMicMonitor();
         UpdateDiagnosticsText();
@@ -881,13 +922,15 @@ public partial class MainWindow : Window
 
     private void OnRecordingSaved(RecordingItem item, IReadOnlyList<string> warnings)
     {
-        RefreshLibrary();
-
         bool copied = false;
         if (_settings.AutoCopyToClipboard)
         {
             copied = CopyFileToClipboard(item.FilePath);
         }
+
+        if (_isQuitting) return;
+
+        RefreshLibrary();
 
         if (_settings.ShowPostRecordToast)
         {
@@ -901,6 +944,19 @@ public partial class MainWindow : Window
         if (_settings.OpenFolderAfterSave && File.Exists(item.FilePath))
         {
             try { Process.Start("explorer.exe", $"/select,\"{item.FilePath}\""); } catch { /* ignore */ }
+        }
+
+        // Gently remind about any pending update after recording completes
+        if (App.AvailableUpdate is { IsUpdateAvailable: true })
+        {
+            _postRecordReminderTimer?.Stop();
+            _postRecordReminderTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+            _postRecordReminderTimer.Tick += (_, _) =>
+            {
+                _postRecordReminderTimer?.Stop();
+                App.TryRemindPendingUpdateAfterRecording();
+            };
+            _postRecordReminderTimer.Start();
         }
     }
 
@@ -985,7 +1041,7 @@ public partial class MainWindow : Window
                 CloseRegionSelectors();
                 ShowAndActivate();
             };
-            sel.Show();
+            sel.ShowOnMonitor();
             _selectors.Add(sel);
         }
     }
@@ -1604,24 +1660,46 @@ public partial class MainWindow : Window
         _settings.ShowKeystrokeHud = OptKeystrokeHud.IsChecked == true;
         _settings.MicNoiseGate = OptMicNoiseGate.IsChecked == true;
         _settings.AutoCheckUpdates = OptAutoCheckUpdates.IsChecked == true;
+        _settings.AutoInstallUpdates = OptAutoInstallUpdates.IsChecked == true;
+        _settings.SendErrorReports = OptSendErrorReports.IsChecked == true;
         _floatingBar?.UpdateProtection(_settings.HideFloatingBarFromCapture);
         SaveAndApplySettings();
     }
 
     private void OnUpdateAvailable(UpdateInfo info, bool showToast)
     {
+        bool ready = string.Equals(App.PendingInstallerVersion, info.LatestVersion, StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrEmpty(App.PendingInstallerPath);
         _tray.SetAvailableUpdate(info.LatestVersion);
-        UpdateBannerText.Text = $"Доступно обновление v{info.LatestVersion} · Обновить →";
+        UpdateBannerText.Text = ready
+            ? $"Обновление v{info.LatestVersion} готово · Установить сейчас →"
+            : $"Доступно обновление v{info.LatestVersion} · Обновить →";
         UpdateProgressBar.Visibility = Visibility.Collapsed;
         UpdateBanner.Visibility = Visibility.Visible;
-        UpdateStatusText.Text = $"Версия v{info.CurrentVersion} → доступна v{info.LatestVersion}" + (info.UsedFallback ? " (резервный канал)." : ".");
+        UpdateStatusText.Text = ready
+            ? $"v{info.LatestVersion} загружена и проверена (SHA-256) — готова к тихой установке."
+            : $"Версия v{info.CurrentVersion} → доступна v{info.LatestVersion}" + (info.UsedFallback ? " (резервный канал)." : ".");
 
         if (showToast)
         {
             _updateToast ??= new UpdateToastWindow();
             _updateToast.UpdateClicked -= OnUpdateToastClicked;
+            _updateToast.InstallOnExitClicked -= OnUpdateInstallOnExitClicked;
+            _updateToast.SnoozeClicked -= OnUpdateSnoozeClicked;
             _updateToast.UpdateClicked += OnUpdateToastClicked;
-            _updateToast.ShowForUpdate(info);
+            _updateToast.InstallOnExitClicked += OnUpdateInstallOnExitClicked;
+            _updateToast.SnoozeClicked += OnUpdateSnoozeClicked;
+            _updateToast.ShowForUpdate(info, isPreDownloaded: ready);
+        }
+    }
+
+    private void OnUpdateReady(UpdateInfo info)
+    {
+        if (!_isUpdating)
+        {
+            UpdateBannerText.Text = $"Обновление v{info.LatestVersion} готово · Установить сейчас →";
+            UpdateBanner.Visibility = Visibility.Visible;
+            UpdateStatusText.Text = $"v{info.LatestVersion} загружена и проверена (SHA-256) — готова к тихой установке.";
         }
     }
 
@@ -1629,6 +1707,20 @@ public partial class MainWindow : Window
     {
         ShowAndActivate();
         _ = StartUpdateInstallAsync(info);
+    }
+
+    private void OnUpdateInstallOnExitClicked(UpdateInfo info)
+    {
+        App.InstallOnExitRequested = true;
+        App.EnsurePreDownload(info);
+        App.SnoozeUpdateReminder(TimeSpan.FromHours(12));
+        UpdateStatusText.Text = $"v{info.LatestVersion} установится тихо при выходе из программы.";
+        ShowMessage($"Обновление v{info.LatestVersion} установится тихо при выходе.", isError: false);
+    }
+
+    private void OnUpdateSnoozeClicked()
+    {
+        App.SnoozeUpdateReminder(TimeSpan.FromHours(2));
     }
 
     private void OnUpdateBannerClick(object sender, MouseButtonEventArgs e)
@@ -1685,51 +1777,79 @@ public partial class MainWindow : Window
         _updateCts = new CancellationTokenSource();
         CheckUpdatesBtn.IsEnabled = false;
         UpdateBanner.Visibility = Visibility.Visible;
-        UpdateProgressBar.Visibility = Visibility.Visible;
-        CancelUpdateBtn.Visibility = Visibility.Visible;
-        UpdateProgressBar.Value = 0;
-        UpdateBannerText.Text = $"Загрузка обновления v{info.LatestVersion}... 0%";
-        UpdateStatusText.Text = $"Загрузка v{info.LatestVersion}...";
 
         try
         {
-            var progress = new Progress<UpdateDownloadProgress>(p =>
-            {
-                Dispatcher.BeginInvoke(() =>
-                {
-                    UpdateProgressBar.Value = p.Percent;
-                    UpdateBannerText.Text = p.Percent >= 100
-                        ? $"Проверка SHA-256 для v{info.LatestVersion}..."
-                        : $"Загрузка обновления v{info.LatestVersion}... {p.Percent}%";
-                });
-            });
+            bool alreadyReady = string.Equals(App.PendingInstallerVersion, info.LatestVersion, StringComparison.OrdinalIgnoreCase) &&
+                                await Task.Run(() => UpdateService.IsVerifiedInstallerReady(App.PendingInstallerPath, info.ExpectedSha256));
 
-            var dl = await App.Updates.DownloadAndVerifyAsync(info, progress, _updateCts.Token);
-            if (!dl.Success || string.IsNullOrEmpty(dl.LocalFilePath))
+            string? installerPath = null;
+            if (alreadyReady)
             {
-                UpdateProgressBar.Visibility = Visibility.Collapsed;
-                CancelUpdateBtn.Visibility = Visibility.Collapsed;
-                UpdateBannerText.Text = $"Доступно обновление v{info.LatestVersion} · Обновить →";
-                UpdateStatusText.Text = dl.ErrorMessage ?? "Ошибка обновления.";
-                if (!_updateCts.IsCancellationRequested)
-                {
-                    ShowMessage(dl.ErrorMessage ?? "Не удалось загрузить обновление.", isError: true);
-                }
-                return;
-            }
-
-            CancelUpdateBtn.Visibility = Visibility.Collapsed;
-            UpdateBannerText.Text = "Запуск установщика...";
-            UpdateStatusText.Text = $"SHA-256 подтверждён — установка v{info.LatestVersion}...";
-
-            if (UpdateService.LaunchInstaller(dl.LocalFilePath, silent: true))
-            {
-                QuitApplication();
+                installerPath = App.PendingInstallerPath;
             }
             else
             {
-                ShowMessage("Не удалось запустить загруженный установщик.", isError: true);
+                await App.CancelBackgroundDownloadAsync();
+                UpdateProgressBar.Visibility = Visibility.Visible;
+                CancelUpdateBtn.Visibility = Visibility.Visible;
+                UpdateProgressBar.Value = 0;
+                UpdateBannerText.Text = $"Загрузка обновления v{info.LatestVersion}... 0%";
+                UpdateStatusText.Text = $"Загрузка v{info.LatestVersion}...";
+
+                var progress = new Progress<UpdateDownloadProgress>(p =>
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        UpdateProgressBar.Value = p.Percent;
+                        UpdateBannerText.Text = p.Percent >= 100
+                            ? $"Проверка SHA-256 для v{info.LatestVersion}..."
+                            : $"Загрузка обновления v{info.LatestVersion}... {p.Percent}%";
+                    });
+                });
+
+                var dl = await App.Updates.DownloadAndVerifyAsync(info, progress, _updateCts.Token);
+                if (!dl.Success || string.IsNullOrEmpty(dl.LocalFilePath))
+                {
+                    UpdateProgressBar.Visibility = Visibility.Collapsed;
+                    CancelUpdateBtn.Visibility = Visibility.Collapsed;
+                    UpdateBannerText.Text = $"Доступно обновление v{info.LatestVersion} · Обновить →";
+                    UpdateStatusText.Text = dl.ErrorMessage ?? "Ошибка обновления.";
+                    if (!_updateCts.IsCancellationRequested)
+                    {
+                        ShowMessage(dl.ErrorMessage ?? "Не удалось загрузить обновление.", isError: true);
+                    }
+                    return;
+                }
+                installerPath = dl.LocalFilePath;
             }
+
+            CancelUpdateBtn.Visibility = Visibility.Collapsed;
+            UpdateBannerText.Text = "Тихая установка...";
+            UpdateStatusText.Text = $"SHA-256 подтверждён — тихая установка v{info.LatestVersion}...";
+
+            if (UpdateService.LaunchInstaller(installerPath!, silent: true, autoRelaunch: true, startMinimized: false))
+            {
+                _isQuitting = true;
+                CleanupAll();
+                Application.Current.Shutdown();
+            }
+            else
+            {
+                App.MarkAutoInstallBlockedForSession(info.LatestVersion);
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                UpdateBannerText.Text = $"Доступно обновление v{info.LatestVersion} · Обновить →";
+                UpdateStatusText.Text = "Запуск установщика отменён или не удался — нажмите «Обновить», чтобы повторить.";
+                ShowMessage("Запуск установщика отменён или не удался.", isError: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Logger.Error("Update", ex.ToString());
+            UpdateProgressBar.Visibility = Visibility.Collapsed;
+            UpdateBannerText.Text = $"Доступно обновление v{info.LatestVersion} · Обновить →";
+            UpdateStatusText.Text = "Ошибка обновления.";
+            ShowMessage($"Ошибка обновления: {ex.Message}", isError: true);
         }
         finally
         {
@@ -1753,10 +1873,11 @@ public partial class MainWindow : Window
         {
             hwLabel += " (в настройках: x264)";
         }
+        string sentryLabel = !App.IsSentryEnabled ? "не настроен" : (_settings.SendErrorReports ? "вкл" : "выкл");
         DiagnosticsText.Text =
             $"Версия: v{UpdateService.GetCurrentAppVersion()}   ·   Система: {OsCompat.GetWindowsDisplayName()} (x64)   ·   .NET {Environment.Version}\n" +
             $"WGC (окна на GPU): {(wgcOk ? "да" : "нет")}   ·   Скрытие панели: {(excl ? "да" : "нет")}   ·   GPU-кодер: {hwLabel}\n" +
-            $"FFmpeg: {(ffOk ? "готов" : "не найден")}   ·   Последний захват: {App.Orchestrator.LastCaptureBackend}   ·   Кодер: {App.Orchestrator.LastEncoder}";
+            $"FFmpeg: {(ffOk ? "готов" : "не найден")}   ·   Захват: {App.Orchestrator.LastCaptureBackend}   ·   Кодер: {App.Orchestrator.LastEncoder}   ·   Sentry: {sentryLabel}";
     }
 
     private void OnOpenLog(object sender, RoutedEventArgs e)

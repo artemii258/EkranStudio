@@ -1,7 +1,7 @@
 ; EkranStudio — Russian Inno Setup 6 Installer
 #define AppName "ЭкранСтудио"
 #ifndef AppVersion
-  #define AppVersion "1.0.1"
+  #define AppVersion "1.0.2"
 #endif
 #define AppPublisher "ЭкранСтудио"
 #define AppExeName "EkranStudio.exe"
@@ -12,11 +12,10 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={autopf}\EkranStudio
+DefaultDirName={localappdata}\Programs\EkranStudio
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\release
 OutputBaseFilename=EkranStudio-Setup-{#AppVersion}
 SetupIconFile=..\assets\icons\app.ico
@@ -45,6 +44,26 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app
 Name: "{group}\Удалить {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\assets\icons\app.ico"; Tasks: desktopicon
 
+[Code]
+function ShouldRelaunchAfterSilent(): Boolean;
+var
+  Val: String;
+begin
+  Val := ExpandConstant('{param:RELAUNCH|1}');
+  Result := Val <> '0';
+end;
+
+function GetRelaunchParams(): String;
+var
+  MinVal: String;
+begin
+  MinVal := ExpandConstant('{param:MINIMIZED|0}');
+  if MinVal = '1' then
+    Result := '--minimized'
+  else
+    Result := '';
+end;
+
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#AppExeName}"; Flags: nowait skipifnotsilent
+Filename: "{app}\{#AppExeName}"; Parameters: "{code:GetRelaunchParams}"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterSilent

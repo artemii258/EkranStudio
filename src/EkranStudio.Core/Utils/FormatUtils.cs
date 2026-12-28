@@ -46,14 +46,14 @@ public static class FormatUtils
 
     public static string NormalizeThemeId(string? themeId)
     {
-        if (string.IsNullOrWhiteSpace(themeId)) return "graphite";
+        if (string.IsNullOrWhiteSpace(themeId)) return "tokyo-night";
         return themeId.Trim().ToLowerInvariant() switch
         {
-            "obsidian" or "graphite" => "graphite",
-            "light" or "paper" => "paper",
-            "aurora" or "everforest" => "everforest",
-            "amber" or "nord" => "nord",
-            _ => "graphite",
+            "tokyo-night" or "obsidian" or "graphite" => "tokyo-night",
+            "catppuccin" or "nord" or "amber" => "catppuccin",
+            "gruvbox" or "everforest" or "aurora" => "gruvbox",
+            "one-light" or "paper" or "light" => "one-light",
+            _ => "tokyo-night",
         };
     }
 

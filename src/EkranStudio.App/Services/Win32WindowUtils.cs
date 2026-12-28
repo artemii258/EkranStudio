@@ -104,6 +104,13 @@ public static class Win32WindowUtils
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
+    public static (int Left, int Top, int Width, int Height)? GetWindowRectPhysical(Window window)
+    {
+        var hwnd = GetHandle(window);
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT rect)) return null;
+        return (rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
+    }
+
     public static void SetBoundsPhysical(Window window, int left, int top, int width, int height)
     {
         var hwnd = new WindowInteropHelper(window).EnsureHandle();

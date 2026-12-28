@@ -823,10 +823,22 @@ public sealed class RecordingOrchestrator : IDisposable
         RaiseState(status, warning, error);
     }
 
+    public RecordingStateSnapshot GetCurrentSnapshot()
+    {
+        RecordingStatus status;
+        lock (_stateLock) status = Status;
+        return BuildSnapshot(status);
+    }
+
     private void RaiseState(RecordingStatus status, string? warning = null, string? error = null)
     {
+        StateChanged?.Invoke(BuildSnapshot(status, warning, error));
+    }
+
+    private RecordingStateSnapshot BuildSnapshot(RecordingStatus status, string? warning = null, string? error = null)
+    {
         var sess = _session;
-        StateChanged?.Invoke(new RecordingStateSnapshot
+        return new RecordingStateSnapshot
         {
             Status = status,
             ElapsedSec = status is RecordingStatus.Recording or RecordingStatus.Paused ? GetActiveElapsedSec() : 0,
@@ -838,7 +850,7 @@ public sealed class RecordingOrchestrator : IDisposable
             ActiveEncoder = sess?.Encoder.EncoderName ?? LastEncoder,
             Warning = warning,
             Error = error,
-        });
+        };
     }
 
     private void CleanupSessionResources(PreparedSession session)

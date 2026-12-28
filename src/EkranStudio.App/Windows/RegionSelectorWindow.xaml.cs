@@ -67,6 +67,12 @@ public partial class RegionSelectorWindow : Window
         UpdateVisuals();
     }
 
+    public void ShowOnMonitor()
+    {
+        Win32WindowUtils.SetBoundsPhysical(this, _monitor.Left, _monitor.Top, _monitor.Width, _monitor.Height);
+        Show();
+    }
+
     private void UpdateVisuals()
     {
         double w = _monitor.Width / _dpiX;
@@ -159,12 +165,9 @@ public partial class RegionSelectorWindow : Window
         }
         else
         {
-            double x = _originRect.X, y = _originRect.Y, w = _originRect.Width, h = _originRect.Height;
-            if (_dragMode.Contains('w')) { x += dx; w -= dx; }
-            if (_dragMode.Contains('e')) { w += dx; }
-            if (_dragMode.Contains('n')) { y += dy; h -= dy; }
-            if (_dragMode.Contains('s')) { h += dy; }
-            var (nx, ny, nw, nh) = RegionMath.NormalizeRect(x, y, w, h, boundsW, boundsH, 48);
+            var (nx, ny, nw, nh) = RegionMath.ResizeAnchoredRect(
+                _originRect.X, _originRect.Y, _originRect.Width, _originRect.Height,
+                _dragMode, dx, dy, boundsW, boundsH, 48);
             _selectionDip = new Rect(nx, ny, nw, nh);
         }
 

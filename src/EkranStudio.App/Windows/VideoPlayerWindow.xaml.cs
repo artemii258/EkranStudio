@@ -21,6 +21,7 @@ public partial class VideoPlayerWindow : Window
     private readonly bool _openTrimInitially;
     private readonly DispatcherTimer _timer;
     private bool _playing = true;
+    private bool _mediaFailed;
     private bool _dragging;
     private double _totalSec;
     private double _trimStart;
@@ -50,6 +51,8 @@ public partial class VideoPlayerWindow : Window
                 TrimToggleBtn.IsChecked = true;
                 TrimBar.Visibility = Visibility.Visible;
             }
+            SeekSlider.Maximum = Math.Max(0.1, _totalSec);
+            UpdateTimeLabel();
             Player.Source = new Uri(item.FilePath);
             Player.Play();
             _timer.Start();
@@ -64,6 +67,9 @@ public partial class VideoPlayerWindow : Window
 
     private void OnMediaOpened(object sender, RoutedEventArgs e)
     {
+        _mediaFailed = false;
+        MediaFallbackOverlay.Visibility = Visibility.Collapsed;
+        PlayPauseBtn.IsEnabled = true;
         if (Player.NaturalDuration.HasTimeSpan)
         {
             _totalSec = Player.NaturalDuration.TimeSpan.TotalSeconds;
@@ -87,8 +93,11 @@ public partial class VideoPlayerWindow : Window
 
     private void OnMediaFailed(object sender, ExceptionRoutedEventArgs e)
     {
+        _mediaFailed = true;
         _playing = false;
         PlayPauseBtn.Content = "Смотреть";
+        PlayPauseBtn.IsEnabled = false;
+        MediaFallbackOverlay.Visibility = Visibility.Visible;
         Title = $"{_item.FileName} — нет кодека, откройте в плеере Windows";
         TrimStatusText.Text = "Встроенный просмотр недоступен (попробуйте «В плеере Windows»).";
         _hasTrimMessage = true;
@@ -103,9 +112,12 @@ public partial class VideoPlayerWindow : Window
         }
     }
 
+    private double GetCurrentPositionSec() =>
+        Player.NaturalDuration.HasTimeSpan ? Player.Position.TotalSeconds : SeekSlider.Value;
+
     private void UpdateTimeLabel()
     {
-        double cur = Player.Position.TotalSeconds;
+        double cur = GetCurrentPositionSec();
         double total = Player.NaturalDuration.HasTimeSpan ? Player.NaturalDuration.TimeSpan.TotalSeconds : _item.DurationSec;
         TimeText.Text = $"{FormatUtils.FormatDuration(cur)} / {FormatUtils.FormatDuration(total)}";
     }
@@ -114,6 +126,7 @@ public partial class VideoPlayerWindow : Window
 
     private void TogglePlay()
     {
+        if (_mediaFailed) return;
         if (_playing)
         {
             Player.Pause();
@@ -164,16 +177,22 @@ public partial class VideoPlayerWindow : Window
 
     private void OnSeekEnd(object sender, DragCompletedEventArgs e)
     {
-        Player.Position = TimeSpan.FromSeconds(SeekSlider.Value);
+        if (!_mediaFailed)
+        {
+            Player.Position = TimeSpan.FromSeconds(SeekSlider.Value);
+        }
         _dragging = false;
         UpdateTimeLabel();
     }
 
     private void OnSeekClick(object sender, MouseButtonEventArgs e)
     {
-        if (!_dragging && Player.NaturalDuration.HasTimeSpan)
+        if (!_dragging)
         {
-            Player.Position = TimeSpan.FromSeconds(SeekSlider.Value);
+            if (!_mediaFailed && Player.NaturalDuration.HasTimeSpan)
+            {
+                Player.Position = TimeSpan.FromSeconds(SeekSlider.Value);
+            }
             UpdateTimeLabel();
         }
     }
@@ -188,7 +207,7 @@ public partial class VideoPlayerWindow : Window
 
     private void OnSetTrimStart(object sender, RoutedEventArgs e)
     {
-        double pos = Player.Position.TotalSeconds;
+        double pos = GetCurrentPositionSec();
         _trimStart = Math.Clamp(pos, 0, Math.Max(0, _totalSec - 0.3));
         if (_trimEnd <= _trimStart + 0.3)
         {
@@ -200,7 +219,7 @@ public partial class VideoPlayerWindow : Window
 
     private void OnSetTrimEnd(object sender, RoutedEventArgs e)
     {
-        double pos = Player.Position.TotalSeconds;
+        double pos = GetCurrentPositionSec();
         _trimEnd = Math.Clamp(pos, Math.Min(_totalSec, 0.3), _totalSec);
         if (_trimEnd <= _trimStart + 0.3)
         {

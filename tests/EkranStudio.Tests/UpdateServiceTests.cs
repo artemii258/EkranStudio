@@ -135,6 +135,107 @@ public class UpdateServiceTests
         Assert.Equal(75000000, res.Update.AssetSizeBytes);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task CheckForUpdateAsync_On5xx_UsesRedirectFallback(HttpStatusCode serverStatus)
+    {
+        string expectedHash = new('e', 64);
+        bool sawRedirectCheck = false;
+        bool sawHeadCheck = false;
+
+        var handler = new StubHandler(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == UpdateService.ApiLatestReleaseUrl)
+            {
+                return Task.FromResult(new HttpResponseMessage(serverStatus));
+            }
+            if (url == UpdateService.WebLatestReleaseUrl && req.Method == HttpMethod.Get)
+            {
+                sawRedirectCheck = true;
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://github.com/artemii258/EkranStudio/releases/tag/v1.3.0");
+                return Task.FromResult(redirect);
+            }
+            if (url == "https://github.com/artemii258/EkranStudio/releases/download/v1.3.0/EkranStudio-Setup.exe" && req.Method == HttpMethod.Head)
+            {
+                sawHeadCheck = true;
+                var ok = new HttpResponseMessage(HttpStatusCode.Found);
+                ok.Content = new ByteArrayContent([]);
+                ok.Content.Headers.ContentLength = 76000000;
+                return Task.FromResult(ok);
+            }
+            if (url == "https://github.com/artemii258/EkranStudio/releases/download/v1.3.0/SHA256SUMS.txt" && req.Method == HttpMethod.Get)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"{expectedHash}  EkranStudio-Setup.exe\n", Encoding.ASCII),
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var svc = new UpdateService(httpHandlerOverride: handler, noRedirectHandlerOverride: handler);
+        var res = await svc.CheckForUpdateAsync("1.0.0");
+
+        Assert.True(res.Success);
+        Assert.True(res.UsedFallback);
+        Assert.True(sawRedirectCheck);
+        Assert.True(sawHeadCheck);
+        Assert.NotNull(res.Update);
+        Assert.Equal("1.3.0", res.Update!.LatestVersion);
+        Assert.Equal(expectedHash, res.Update.ExpectedSha256);
+    }
+
+    [Fact]
+    public async Task CheckForUpdateAsync_OnApiNetworkException_UsesRedirectFallback()
+    {
+        string expectedHash = new('f', 64);
+        bool sawRedirectCheck = false;
+
+        var handler = new StubHandler(req =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == UpdateService.ApiLatestReleaseUrl)
+            {
+                throw new HttpRequestException("Simulated DNS/proxy block on api.github.com");
+            }
+            if (url == UpdateService.WebLatestReleaseUrl && req.Method == HttpMethod.Get)
+            {
+                sawRedirectCheck = true;
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://github.com/artemii258/EkranStudio/releases/tag/v1.4.0");
+                return Task.FromResult(redirect);
+            }
+            if (url == "https://github.com/artemii258/EkranStudio/releases/download/v1.4.0/EkranStudio-Setup.exe" && req.Method == HttpMethod.Head)
+            {
+                var ok = new HttpResponseMessage(HttpStatusCode.Found);
+                ok.Content = new ByteArrayContent([]);
+                ok.Content.Headers.ContentLength = 77000000;
+                return Task.FromResult(ok);
+            }
+            if (url == "https://github.com/artemii258/EkranStudio/releases/download/v1.4.0/SHA256SUMS.txt" && req.Method == HttpMethod.Get)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"{expectedHash}  EkranStudio-Setup.exe\n", Encoding.ASCII),
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var svc = new UpdateService(httpHandlerOverride: handler, noRedirectHandlerOverride: handler);
+        var res = await svc.CheckForUpdateAsync("1.0.0");
+
+        Assert.True(res.Success);
+        Assert.True(res.UsedFallback);
+        Assert.True(sawRedirectCheck);
+        Assert.NotNull(res.Update);
+        Assert.Equal("1.4.0", res.Update!.LatestVersion);
+        Assert.Equal(expectedHash, res.Update.ExpectedSha256);
+    }
+
     [Fact]
     public async Task DownloadAndVerifyAsync_SucceedsOnValidHashAndDeletesOnMismatch()
     {
@@ -167,6 +268,56 @@ public class UpdateServiceTests
         string expectedBadPath = Path.Combine(Path.GetTempPath(), "EkranStudio-Updates", "EkranStudio-Setup-TestBad.exe");
         Assert.False(File.Exists(expectedBadPath));
         Assert.False(File.Exists(expectedBadPath + ".part"));
+    }
+
+    [Fact]
+    public void BuildInstallerArguments_FormatsSilentAndRelaunchFlags()
+    {
+        Assert.Equal("/CLOSEAPPLICATIONS", UpdateService.BuildInstallerArguments(silent: false));
+        Assert.Equal(
+            "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1",
+            UpdateService.BuildInstallerArguments(silent: true, autoRelaunch: true, startMinimized: false));
+        Assert.Equal(
+            "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1 /MINIMIZED=1",
+            UpdateService.BuildInstallerArguments(silent: true, autoRelaunch: true, startMinimized: true));
+        Assert.Equal(
+            "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=0",
+            UpdateService.BuildInstallerArguments(silent: true, autoRelaunch: false, startMinimized: true));
+    }
+
+    [Fact]
+    public void ShouldShowUpdateReminder_HandlesStartupBackoffSnoozeAndNewVersion()
+    {
+        var now = new DateTime(2026, 12, 28, 12, 0, 0, DateTimeKind.Utc);
+        var s = new EkranStudio.Core.Models.AppSettings();
+
+        // First time for v1.0.2 -> always show
+        Assert.True(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: false));
+
+        // Same version, shown 1 hour ago, remind count 1 -> wait until 2h
+        s.LastNotifiedUpdateVersion = "1.0.2";
+        s.LastUpdateToastUtc = now.AddHours(-1);
+        s.UpdateRemindCount = 1;
+        Assert.False(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: false));
+        // Startup ignores interval unless snoozed
+        Assert.True(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: true));
+
+        // After 2h (count < 3) -> show
+        s.LastUpdateToastUtc = now.AddHours(-2);
+        Assert.True(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: false));
+
+        // Count >= 3 -> backoff to 6h
+        s.UpdateRemindCount = 3;
+        s.LastUpdateToastUtc = now.AddHours(-4);
+        Assert.False(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: false));
+        s.LastUpdateToastUtc = now.AddHours(-6);
+        Assert.True(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: false));
+
+        // Snoozed -> suppressed even on startup
+        s.UpdateSnoozeUntilUtc = now.AddMinutes(30);
+        Assert.False(UpdateService.ShouldShowUpdateReminder("1.0.2", s, now, isStartup: true));
+        // Newer version ignores previous snooze
+        Assert.True(UpdateService.ShouldShowUpdateReminder("1.0.3", s, now, isStartup: false));
     }
 
     [Fact]

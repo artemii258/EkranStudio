@@ -50,6 +50,52 @@ public static class RegionMath
     }
 
     /// <summary>
+    /// Resizes a selection rectangle from the specified handle (<c>n/s/e/w</c> combination),
+    /// keeping the opposite edge strictly anchored when hitting the minimum size or display bounds.
+    /// </summary>
+    public static (double X, double Y, double Width, double Height) ResizeAnchoredRect(
+        double originX,
+        double originY,
+        double originW,
+        double originH,
+        string handle,
+        double dx,
+        double dy,
+        double boundsWidth,
+        double boundsHeight,
+        double minSize = MinRegionSize)
+    {
+        double safeBoundsW = Math.Max(2, boundsWidth);
+        double safeBoundsH = Math.Max(2, boundsHeight);
+        double effMinW = Math.Min(minSize, safeBoundsW);
+        double effMinH = Math.Min(minSize, safeBoundsH);
+
+        double left = originX;
+        double right = originX + originW;
+        double top = originY;
+        double bottom = originY + originH;
+
+        if (handle.Contains('w'))
+        {
+            left = Math.Clamp(originX + dx, 0, Math.Max(0, right - effMinW));
+        }
+        if (handle.Contains('e'))
+        {
+            right = Math.Clamp(originX + originW + dx, Math.Min(safeBoundsW, left + effMinW), safeBoundsW);
+        }
+        if (handle.Contains('n'))
+        {
+            top = Math.Clamp(originY + dy, 0, Math.Max(0, bottom - effMinH));
+        }
+        if (handle.Contains('s'))
+        {
+            bottom = Math.Clamp(originY + originH + dy, Math.Min(safeBoundsH, top + effMinH), safeBoundsH);
+        }
+
+        return (left, top, right - left, bottom - top);
+    }
+
+    /// <summary>
     /// Maps a RegionRect strictly into even physical pixel crop bounds within the captured frame dimensions.
     /// Required for H.264 yuv420p encoding across all Windows 10/11 DPI scaling modes.
     /// </summary>
