@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
 
     private readonly Action<UpdateInfo, bool> _onUpdateAvailableHandler;
+    private readonly Action<UpdateCheckResult> _onUpdateCheckCompletedHandler;
     private readonly Action<UpdateInfo, string> _onUpdateReadyHandler;
     private readonly Action _onSilentRestartRequestedHandler;
     private readonly Action<RecordingStateSnapshot> _onStateChangedHandler;
@@ -90,6 +91,7 @@ public partial class MainWindow : Window
         _inputMonitor.KeystrokeFormatted += label => Dispatcher.BeginInvoke(() => _keystrokeHud?.ShowKeystroke(label));
 
         _onUpdateAvailableHandler = (info, showToast) => Dispatcher.BeginInvoke(() => OnUpdateAvailable(info, showToast));
+        _onUpdateCheckCompletedHandler = res => Dispatcher.BeginInvoke(() => ApplyUpdateCheckResultToStatus(res));
         _onUpdateReadyHandler = (info, _) => Dispatcher.BeginInvoke(() => OnUpdateReady(info));
         _onSilentRestartRequestedHandler = () => Dispatcher.BeginInvoke(() =>
         {
@@ -103,6 +105,7 @@ public partial class MainWindow : Window
         _onUnexpectedStopHandler = msg => Dispatcher.BeginInvoke(() => _ = HandleUnexpectedStopAsync(msg));
 
         App.UpdateAvailable += _onUpdateAvailableHandler;
+        App.UpdateCheckCompleted += _onUpdateCheckCompletedHandler;
         App.UpdateReady += _onUpdateReadyHandler;
         App.SilentRestartRequested += _onSilentRestartRequestedHandler;
         App.Orchestrator.StateChanged += _onStateChangedHandler;
@@ -166,6 +169,10 @@ public partial class MainWindow : Window
         RefreshLibrary();
         UpdateDiagnosticsText();
         UpdateMicMonitor();
+        if (App.LastUpdateCheckResult is { } lastCheck)
+        {
+            ApplyUpdateCheckResultToStatus(lastCheck);
+        }
 
         _isInitializing = false;
         _previewTimer.Start();
@@ -551,6 +558,7 @@ public partial class MainWindow : Window
         _countdownCts = null;
 
         App.UpdateAvailable -= _onUpdateAvailableHandler;
+        App.UpdateCheckCompleted -= _onUpdateCheckCompletedHandler;
         App.UpdateReady -= _onUpdateReadyHandler;
         App.SilentRestartRequested -= _onSilentRestartRequestedHandler;
         App.Orchestrator.StateChanged -= _onStateChangedHandler;
@@ -1731,6 +1739,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ApplyUpdateCheckResultToStatus(UpdateCheckResult result)
+    {
+        if (!result.Success)
+        {
+            UpdateStatusText.Text = result.ErrorMessage ?? "Не удалось проверить обновления.";
+        }
+        else if (result.Update is { IsUpdateAvailable: true } info)
+        {
+            OnUpdateAvailable(info, showToast: false);
+        }
+        else
+        {
+            string ver = UpdateService.GetCurrentAppVersion();
+            string via = result.UsedFallback ? " (резервный канал)" : string.Empty;
+            string at = (App.LastUpdateCheckCompletedLocal ?? DateTime.Now).ToString("HH:mm");
+            UpdateStatusText.Text = $"Установлена последняя версия v{ver}{via} · проверено в {at}.";
+        }
+    }
+
     private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
     {
         CheckUpdatesBtn.IsEnabled = false;
@@ -1738,20 +1765,7 @@ public partial class MainWindow : Window
         try
         {
             var result = await App.CheckForUpdatesNowAsync(manual: true);
-            if (!result.Success)
-            {
-                UpdateStatusText.Text = result.ErrorMessage ?? "Не удалось проверить обновления.";
-            }
-            else if (result.Update is { IsUpdateAvailable: true } info)
-            {
-                OnUpdateAvailable(info, showToast: false);
-            }
-            else
-            {
-                string ver = UpdateService.GetCurrentAppVersion();
-                string via = result.UsedFallback ? " (резервный канал)" : string.Empty;
-                UpdateStatusText.Text = $"Установлена последняя версия v{ver}{via}.";
-            }
+            ApplyUpdateCheckResultToStatus(result);
         }
         finally
         {

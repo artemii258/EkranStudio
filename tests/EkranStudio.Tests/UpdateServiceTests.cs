@@ -271,6 +271,58 @@ public class UpdateServiceTests
     }
 
     [Fact]
+    public async Task CheckForUpdateAsync_OnApiTimeout_SwitchesToRedirectFallback()
+    {
+        string expectedHash = new('9', 64);
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            string url = req.RequestUri!.AbsoluteUri;
+            if (url == UpdateService.ApiLatestReleaseUrl)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+            if (url == UpdateService.WebLatestReleaseUrl && req.Method == HttpMethod.Get)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://github.com/artemii258/EkranStudio/releases/tag/v1.5.0");
+                return redirect;
+            }
+            if (url == "https://github.com/artemii258/EkranStudio/releases/download/v1.5.0/EkranStudio-Setup.exe" && req.Method == HttpMethod.Head)
+            {
+                var ok = new HttpResponseMessage(HttpStatusCode.Found);
+                ok.Content = new ByteArrayContent([]);
+                ok.Content.Headers.ContentLength = 78000000;
+                return ok;
+            }
+            if (url == "https://github.com/artemii258/EkranStudio/releases/download/v1.5.0/SHA256SUMS.txt" && req.Method == HttpMethod.Get)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"{expectedHash}  EkranStudio-Setup.exe\n", Encoding.ASCII),
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var svc = new UpdateService(
+            httpHandlerOverride: handler,
+            noRedirectHandlerOverride: handler,
+            apiTimeoutOverride: TimeSpan.FromMilliseconds(150));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var res = await svc.CheckForUpdateAsync("1.0.0");
+        sw.Stop();
+
+        Assert.True(res.Success);
+        Assert.True(res.UsedFallback);
+        Assert.NotNull(res.Update);
+        Assert.Equal("1.5.0", res.Update!.LatestVersion);
+        Assert.Equal(expectedHash, res.Update.ExpectedSha256);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Fallback took too long: {sw.Elapsed}");
+    }
+
+    [Fact]
     public void BuildInstallerArguments_FormatsSilentAndRelaunchFlags()
     {
         Assert.Equal("/CLOSEAPPLICATIONS", UpdateService.BuildInstallerArguments(silent: false));
@@ -346,9 +398,17 @@ public class UpdateServiceTests
         }
     }
 
-    private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    private sealed class StubHandler : HttpMessageHandler
     {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+        public StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) =>
+            _responder = (req, _) => responder(req);
+
+        public StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) =>
+            _responder = responder;
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            responder(request);
+            _responder(request, cancellationToken);
     }
 }

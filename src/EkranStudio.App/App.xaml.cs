@@ -30,7 +30,8 @@ public partial class App : Application
     private DispatcherTimer? _initialUpdateTimer;
     private DispatcherTimer? _periodicUpdateTimer;
     private static DateTime _lastUpdateCheckUtc = DateTime.MinValue;
-    private static int _updateCheckRunning;
+    private static readonly object _updateCheckLock = new();
+    private static Task<UpdateCheckResult>? _activeUpdateCheckTask;
     private static int _updateDownloadRunning;
     private static CancellationTokenSource? _bgDownloadCts;
     private static Task? _bgDownloadTask;
@@ -43,6 +44,8 @@ public partial class App : Application
     public static RecordingOrchestrator Orchestrator { get; private set; } = null!;
     public static UpdateService Updates { get; private set; } = null!;
     public static UpdateInfo? AvailableUpdate { get; private set; }
+    public static UpdateCheckResult? LastUpdateCheckResult { get; private set; }
+    public static DateTime? LastUpdateCheckCompletedLocal { get; private set; }
     public static string? PendingInstallerPath { get; private set; }
     public static string? PendingInstallerVersion { get; private set; }
     public static bool InstallOnExitRequested { get; set; }
@@ -50,6 +53,9 @@ public partial class App : Application
 
     /// <summary>Raised when a newer release is available. Second arg indicates whether to show the reminder toast.</summary>
     public static event Action<UpdateInfo, bool>? UpdateAvailable;
+
+    /// <summary>Raised whenever an update check completes (success or error) so UI status always updates.</summary>
+    public static event Action<UpdateCheckResult>? UpdateCheckCompleted;
 
     /// <summary>Raised when a background update installer has been downloaded and SHA-256 verified.</summary>
     public static event Action<UpdateInfo, string>? UpdateReady;
@@ -355,49 +361,63 @@ public partial class App : Application
         });
     }
 
-    public static async Task<UpdateCheckResult> CheckForUpdatesNowAsync(bool manual = false, bool isStartup = false, CancellationToken ct = default)
+    public static Task<UpdateCheckResult> CheckForUpdatesNowAsync(bool manual = false, bool isStartup = false, CancellationToken ct = default)
     {
-        if (Interlocked.Exchange(ref _updateCheckRunning, 1) == 1)
+        lock (_updateCheckLock)
         {
-            return new UpdateCheckResult(Success: false, Update: AvailableUpdate, ErrorMessage: "Проверка уже выполняется...");
+            if (_activeUpdateCheckTask is { IsCompleted: false } existing)
+            {
+                return existing;
+            }
+            var task = RunUpdateCheckCoreAsync(manual, isStartup, ct);
+            _activeUpdateCheckTask = task;
+            return task;
         }
+    }
 
+    private static async Task<UpdateCheckResult> RunUpdateCheckCoreAsync(bool manual, bool isStartup, CancellationToken ct)
+    {
         try
         {
             var result = await Updates.CheckForUpdateAsync(ct: ct);
-            if (!result.Success)
+            LastUpdateCheckResult = result;
+            LastUpdateCheckCompletedLocal = DateTime.Now;
+
+            if (result.Success)
             {
-                return result;
+                _lastUpdateCheckUtc = DateTime.UtcNow;
+
+                if (result.Update is { IsUpdateAvailable: true } info)
+                {
+                    AvailableUpdate = info;
+                    var settings = Store.GetSettings();
+
+                    if (settings.AutoInstallUpdates)
+                    {
+                        _ = PreDownloadUpdateAsync(info);
+                    }
+
+                    bool showToast = !manual &&
+                                     Orchestrator.Status == RecordingStatus.Idle &&
+                                     UpdateService.ShouldShowUpdateReminder(info.LatestVersion, settings, DateTime.UtcNow, isStartup);
+                    if (showToast)
+                    {
+                        RecordReminderShown(info.LatestVersion);
+                    }
+
+                    UpdateAvailable?.Invoke(info, showToast);
+                }
             }
 
-            _lastUpdateCheckUtc = DateTime.UtcNow;
-
-            if (result.Update is { IsUpdateAvailable: true } info)
-            {
-                AvailableUpdate = info;
-                var settings = Store.GetSettings();
-
-                if (settings.AutoInstallUpdates)
-                {
-                    _ = PreDownloadUpdateAsync(info);
-                }
-
-                bool showToast = !manual &&
-                                 Orchestrator.Status == RecordingStatus.Idle &&
-                                 UpdateService.ShouldShowUpdateReminder(info.LatestVersion, settings, DateTime.UtcNow, isStartup);
-                if (showToast)
-                {
-                    RecordReminderShown(info.LatestVersion);
-                }
-
-                UpdateAvailable?.Invoke(info, showToast);
-            }
-
+            UpdateCheckCompleted?.Invoke(result);
             return result;
         }
         finally
         {
-            Interlocked.Exchange(ref _updateCheckRunning, 0);
+            lock (_updateCheckLock)
+            {
+                _activeUpdateCheckTask = null;
+            }
         }
     }
 

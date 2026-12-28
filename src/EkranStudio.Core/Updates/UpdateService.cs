@@ -57,26 +57,39 @@ public sealed class UpdateService : IDisposable
     private readonly AppLogger? _logger;
     private readonly HttpClient _http;
     private readonly HttpClient _noRedirectHttp;
+    private readonly TimeSpan _apiTimeout;
     private readonly bool _ownsHandlers;
 
     public UpdateService(
         AppLogger? logger = null,
         HttpMessageHandler? httpHandlerOverride = null,
-        HttpMessageHandler? noRedirectHandlerOverride = null)
+        HttpMessageHandler? noRedirectHandlerOverride = null,
+        TimeSpan? apiTimeoutOverride = null)
     {
         _logger = logger;
+        _apiTimeout = apiTimeoutOverride ?? TimeSpan.FromSeconds(8);
         string ua = $"EkranStudio/{GetCurrentAppVersion()}";
 
         if (httpHandlerOverride is not null)
         {
             _http = new HttpClient(httpHandlerOverride, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(10) };
-            _noRedirectHttp = new HttpClient(noRedirectHandlerOverride ?? httpHandlerOverride, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(20) };
+            _noRedirectHttp = new HttpClient(noRedirectHandlerOverride ?? httpHandlerOverride, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(12) };
             _ownsHandlers = false;
         }
         else
         {
-            _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromMinutes(10) };
-            _noRedirectHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
+            _http = new HttpClient(new SocketsHttpHandler
+            {
+                AllowAutoRedirect = true,
+                ConnectTimeout = TimeSpan.FromSeconds(6),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            }) { Timeout = TimeSpan.FromMinutes(10) };
+            _noRedirectHttp = new HttpClient(new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                ConnectTimeout = TimeSpan.FromSeconds(6),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            }) { Timeout = TimeSpan.FromSeconds(12) };
             _ownsHandlers = true;
         }
 
@@ -169,7 +182,9 @@ public sealed class UpdateService : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Get, ApiLatestReleaseUrl);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
 
-            using var resp = await _http.SendAsync(req, ct);
+            using var apiCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            apiCts.CancelAfter(_apiTimeout);
+            using var resp = await _http.SendAsync(req, apiCts.Token);
 
             // Shared office IP / VPN rate limit or transient GitHub API outage -> seamlessly switch to redirect + HEAD fallback!
             if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests || (int)resp.StatusCode >= 500)
@@ -192,7 +207,7 @@ public sealed class UpdateService : IDisposable
                     ErrorMessage: $"Ошибка проверки обновлений (HTTP {(int)resp.StatusCode}).");
             }
 
-            string json = await resp.Content.ReadAsStringAsync(ct);
+            string json = await resp.Content.ReadAsStringAsync(apiCts.Token);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
@@ -285,6 +300,11 @@ public sealed class UpdateService : IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             return new UpdateCheckResult(Success: false, Update: null, ErrorMessage: "Проверка обновлений отменена.");
+        }
+        catch (OperationCanceledException)
+        {
+            _logger?.Warn("Update", $"Primary API timed out after {_apiTimeout.TotalSeconds:0.#}s; switching to redirect+HEAD fallback.");
+            return await CheckViaRedirectFallbackAsync(currentVersion, ct);
         }
         catch (Exception ex)
         {
@@ -399,9 +419,11 @@ public sealed class UpdateService : IDisposable
     {
         try
         {
-            using var resp = await _http.GetAsync(checksumUrl, ct);
+            using var shaCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            shaCts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var resp = await _http.GetAsync(checksumUrl, shaCts.Token);
             if (!resp.IsSuccessStatusCode) return null;
-            string text = await resp.Content.ReadAsStringAsync(ct);
+            string text = await resp.Content.ReadAsStringAsync(shaCts.Token);
             return ParseSha256FromChecksums(text, targetFileName);
         }
         catch (Exception ex)
